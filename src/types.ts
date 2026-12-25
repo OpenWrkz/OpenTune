@@ -3,7 +3,7 @@ export interface GpuSnapshot {
   name: string;
   uuid: string;
   driver_version: string;
-  power_w: number;
+  power_w: number | null;
   power_limit_w: number;
   power_min_w: number;
   power_default_w: number;
@@ -99,8 +99,11 @@ export interface ConflictWarning {
   advice: string;
 }
 
+export type SweepEngine = "ollama" | "openai";
+
 export interface SweepRequest {
   gpu_index: number;
+  engine: SweepEngine;
   ollama_endpoint: string;
   model: string;
   steps: number;

@@ -3,7 +3,7 @@ use opentune_lib::conflicts::detect_conflicts;
 use opentune_lib::nvml_backend::{apply_tuning, query_gpus, reset_gpu};
 use opentune_lib::profiles::{load_profiles, save_profiles};
 use opentune_lib::safety::CrashSentinel;
-use opentune_lib::sweep::{run_efficiency_sweep, SweepRequest};
+use opentune_lib::sweep::{run_efficiency_sweep, SweepEngine, SweepRequest};
 
 #[derive(Parser)]
 #[command(name = "opentune-cli", about = "Headless CLI for OpenTune (NVML GPU efficiency tuning)")]
@@ -34,12 +34,14 @@ enum Commands {
         #[arg(long, default_value_t = 0)]
         gpu: u32,
     },
-    /// Run an Auto-Efficiency power-limit sweep against a local Ollama model
+    /// Run an Auto-Efficiency power-limit sweep against a local Ollama or OpenAI-compatible model
     Sweep {
         #[arg(long, default_value_t = 0)]
         gpu: u32,
         #[arg(long)]
         model: String,
+        #[arg(long, default_value = "ollama")]
+        engine: String,
         #[arg(long, default_value = "http://127.0.0.1:11434")]
         endpoint: String,
         #[arg(long, default_value_t = 5)]
@@ -59,13 +61,17 @@ async fn main() {
                     println!("{}", serde_json::to_string_pretty(&gpus).unwrap());
                 } else {
                     for g in gpus {
+                        let power_str = match g.power_w {
+                            Some(w) => format!("{w:.2} W"),
+                            None => "N/A".to_string(),
+                        };
                         println!(
                             "GPU {}: {} (driver {})",
                             g.index, g.name, g.driver_version
                         );
                         println!(
-                            "  Power:  {:.2} W / {:.2} W limit (min {:.0} W, default {:.0} W, max {:.0} W)",
-                            g.power_w, g.power_limit_w, g.power_min_w, g.power_default_w, g.power_max_w
+                            "  Power:  {} / {:.2} W limit (min {:.0} W, default {:.0} W, max {:.0} W)",
+                            power_str, g.power_limit_w, g.power_min_w, g.power_default_w, g.power_max_w
                         );
                         println!(
                             "  Clocks: {} MHz core, {} MHz mem | Temp: {} C | Util: {}% GPU / {}% MEM",
@@ -156,13 +162,20 @@ async fn main() {
         Commands::Sweep {
             gpu,
             model,
+            engine,
             endpoint,
             steps,
             min_retention_pct,
         } => {
+            let eng = if engine.eq_ignore_ascii_case("openai") {
+                SweepEngine::Openai
+            } else {
+                SweepEngine::Ollama
+            };
             let safety = CrashSentinel::default_location().load_config();
             let req = SweepRequest {
                 gpu_index: gpu,
+                engine: eng,
                 ollama_endpoint: endpoint,
                 model,
                 steps,

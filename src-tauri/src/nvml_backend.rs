@@ -10,7 +10,7 @@ pub struct GpuSnapshot {
     pub name: String,
     pub uuid: String,
     pub driver_version: String,
-    pub power_w: f64,
+    pub power_w: Option<f64>,
     pub power_limit_w: f64,
     pub power_min_w: f64,
     pub power_default_w: f64,
@@ -163,7 +163,7 @@ pub fn query_gpus() -> Result<Vec<GpuSnapshot>, String> {
             .map_err(|e| format!("NVML device_by_index({idx}) failed: {e}"))?;
         let name = dev.name().unwrap_or_else(|_| format!("GPU {idx}"));
         let uuid = dev.uuid().unwrap_or_default();
-        let power_w = dev.power_usage().unwrap_or(0) as f64 / 1000.0;
+        let power_w = dev.power_usage().ok().map(|mw| mw as f64 / 1000.0);
         let power_limit_w = dev.enforced_power_limit().unwrap_or(0) as f64 / 1000.0;
         let (power_min_w, power_max_w) = dev
             .power_management_limit_constraints()

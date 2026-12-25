@@ -1,3 +1,5 @@
+import { FloppyDisk } from "@phosphor-icons/react";
+import { motion } from "framer-motion";
 import { useState } from "react";
 import {
   CartesianGrid,
@@ -9,11 +11,13 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
+import { saveFanCurve } from "../api";
 import type { FanCurvePoint, GpuSnapshot } from "../types";
 
 interface Props {
   gpu: GpuSnapshot | null;
   theme: "dark" | "light";
+  onSaved: () => void;
 }
 
 const DEFAULT_POINTS: FanCurvePoint[] = [
@@ -24,11 +28,26 @@ const DEFAULT_POINTS: FanCurvePoint[] = [
   { temp_c: 85, fan_pct: 100 },
 ];
 
-export default function FansPage({ gpu, theme }: Props) {
+export default function FansPage({ gpu, theme, onSaved }: Props) {
   const [points, setPoints] = useState<FanCurvePoint[]>(DEFAULT_POINTS);
   const [hysteresis, setHysteresis] = useState(3);
   const [floorPct, setFloorPct] = useState(30);
   const [overrideC, setOverrideC] = useState(85);
+  const [status, setStatus] = useState<string | null>(null);
+
+  const handleSaveCurve = async () => {
+    try {
+      await saveFanCurve(
+        { points: [...points].sort((a, b) => a.temp_c - b.temp_c), hysteresis_c: hysteresis },
+        floorPct,
+        overrideC
+      );
+      onSaved();
+      setStatus("Fan curve saved to active profile.");
+    } catch (e) {
+      setStatus(String(e));
+    }
+  };
 
   const updatePoint = (idx: number, field: "temp_c" | "fan_pct", value: number) => {
     setPoints((prev) =>
@@ -52,7 +71,16 @@ export default function FansPage({ gpu, theme }: Props) {
             {overrideC} °C. Restores default fan policy on exit or crash.
           </p>
         </div>
+        <motion.button whileTap={{ scale: 0.96 }} onClick={handleSaveCurve} className="ed-btn-primary">
+          <FloppyDisk size={14} />
+          Save Curve
+        </motion.button>
       </div>
+      {status && (
+        <div className="text-xs" style={{ color: "var(--ed-ok)" }}>
+          {status}
+        </div>
+      )}
 
       <div className="grid gap-10 lg:grid-cols-12">
         <div className="lg:col-span-8">

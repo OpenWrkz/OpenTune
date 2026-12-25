@@ -10,8 +10,8 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { listOllamaModels, runEfficiencySweep, saveProfile } from "../api";
-import type { GpuSnapshot, SweepResult } from "../types";
+import { getDemoStep, listOllamaModels, runEfficiencySweep, saveProfile } from "../api";
+import type { GpuSnapshot, SweepEngine, SweepPoint, SweepResult } from "../types";
 
 interface Props {
   gpu: GpuSnapshot | null;
@@ -19,45 +19,62 @@ interface Props {
   onProfilesUpdated: () => void;
 }
 
-const isDemoPreview = () =>
-  typeof window !== "undefined" &&
-  !("__TAURI_INTERNALS__" in window) &&
-  new URLSearchParams(window.location.search).get("demo") === "1";
+const ALL_DEMO_POINTS: SweepPoint[] = [
+  { power_limit_w: 115, avg_power_w: 111.4, decode_tps: 48.2, prefill_tps: 620, ttft_ms: 48, joules_per_token: 2.311, retention_pct: 100.0, is_pareto: true, is_winner: false, applied_warning: null },
+  { power_limit_w: 109, avg_power_w: 105.8, decode_tps: 48.0, prefill_tps: 604, ttft_ms: 50, joules_per_token: 2.204, retention_pct: 99.6, is_pareto: true, is_winner: false, applied_warning: null },
+  { power_limit_w: 102, avg_power_w: 99.1, decode_tps: 47.6, prefill_tps: 582, ttft_ms: 53, joules_per_token: 2.082, retention_pct: 98.8, is_pareto: true, is_winner: false, applied_warning: null },
+  { power_limit_w: 96, avg_power_w: 93.8, decode_tps: 47.0, prefill_tps: 549, ttft_ms: 57, joules_per_token: 1.996, retention_pct: 97.5, is_pareto: true, is_winner: true, applied_warning: null },
+  { power_limit_w: 90, avg_power_w: 88.2, decode_tps: 44.6, prefill_tps: 505, ttft_ms: 63, joules_per_token: 1.978, retention_pct: 92.5, is_pareto: true, is_winner: false, applied_warning: null },
+];
 
-const DEMO_SWEEP_RESULT: SweepResult = {
-  model: "llama3.1:8b",
-  gpu_name: "NVIDIA GeForce RTX 4060 (Sample UI Preview)",
-  baseline_tps: 48.2,
-  winner_power_w: 96,
-  power_saved_pct: 15.8,
-  points: [
-    { power_limit_w: 115, avg_power_w: 111.4, decode_tps: 48.2, prefill_tps: 620, ttft_ms: 48, joules_per_token: 2.311, retention_pct: 100.0, is_pareto: true, is_winner: false, applied_warning: null },
-    { power_limit_w: 109, avg_power_w: 105.8, decode_tps: 48.0, prefill_tps: 604, ttft_ms: 50, joules_per_token: 2.204, retention_pct: 99.6, is_pareto: true, is_winner: false, applied_warning: null },
-    { power_limit_w: 102, avg_power_w: 99.1, decode_tps: 47.6, prefill_tps: 582, ttft_ms: 53, joules_per_token: 2.082, retention_pct: 98.8, is_pareto: true, is_winner: false, applied_warning: null },
-    { power_limit_w: 96, avg_power_w: 93.8, decode_tps: 47.0, prefill_tps: 549, ttft_ms: 57, joules_per_token: 1.996, retention_pct: 97.5, is_pareto: true, is_winner: true, applied_warning: null },
-    { power_limit_w: 90, avg_power_w: 88.2, decode_tps: 44.6, prefill_tps: 505, ttft_ms: 63, joules_per_token: 1.978, retention_pct: 92.5, is_pareto: true, is_winner: false, applied_warning: null },
-  ],
-};
+function getInitialDemoSweep(): SweepResult | null {
+  const step = getDemoStep();
+  if (step === null || step < 2) return null;
+  const count = step === 2 ? 2 : step === 3 ? 3 : step === 4 ? 4 : 5;
+  const done = step >= 5;
+  return {
+    model: "llama3.1:8b",
+    gpu_name: "NVIDIA GeForce RTX 4060 (Preview)",
+    baseline_tps: 48.2,
+    winner_power_w: done ? 96 : null,
+    power_saved_pct: done ? 15.8 : 0,
+    points: ALL_DEMO_POINTS.slice(0, count).map((p) => ({
+      ...p,
+      is_winner: done && p.is_winner,
+    })),
+  };
+}
 
 export default function SweepPage({ gpu, theme, onProfilesUpdated }: Props) {
+  const demoStep = getDemoStep();
+  const [engine, setEngine] = useState<SweepEngine>("ollama");
   const [endpoint, setEndpoint] = useState("http://127.0.0.1:11434");
   const [models, setModels] = useState<string[]>([]);
-  const [model, setModel] = useState(() => (isDemoPreview() ? "llama3.1:8b" : ""));
+  const [model, setModel] = useState(() => (demoStep !== null ? "llama3.1:8b" : ""));
   const [steps, setSteps] = useState(5);
   const [retention, setRetention] = useState(97);
-  const [running, setRunning] = useState(false);
-  const [result, setResult] = useState<SweepResult | null>(() =>
-    isDemoPreview() ? DEMO_SWEEP_RESULT : null
+  const [running, setRunning] = useState(() => demoStep !== null && demoStep >= 2 && demoStep <= 4);
+  const [result, setResult] = useState<SweepResult | null>(getInitialDemoSweep);
+  const [message, setMessage] = useState<string | null>(() =>
+    demoStep === 6 ? "Saved 96 W cap to LLM Efficiency profile." : null
   );
-  const [message, setMessage] = useState<string | null>(null);
+
+  const handleEngineChange = (next: SweepEngine) => {
+    setEngine(next);
+    if (next === "openai" && endpoint === "http://127.0.0.1:11434") {
+      setEndpoint("http://127.0.0.1:1234");
+    } else if (next === "ollama" && endpoint === "http://127.0.0.1:1234") {
+      setEndpoint("http://127.0.0.1:11434");
+    }
+  };
 
   const fetchModels = async () => {
     setMessage(null);
     try {
-      const list = await listOllamaModels(endpoint);
+      const list = await listOllamaModels(endpoint, engine);
       setModels(list);
       if (list.length > 0 && !model) setModel(list[0]);
-      if (list.length === 0) setMessage("No models returned from Ollama.");
+      if (list.length === 0) setMessage("No models returned from endpoint.");
     } catch (e) {
       setMessage(String(e));
     }
@@ -70,6 +87,7 @@ export default function SweepPage({ gpu, theme, onProfilesUpdated }: Props) {
     try {
       const res = await runEfficiencySweep({
         gpu_index: gpu.index,
+        engine,
         ollama_endpoint: endpoint,
         model: model.trim(),
         steps,
@@ -130,8 +148,8 @@ export default function SweepPage({ gpu, theme, onProfilesUpdated }: Props) {
             auto-efficiency
           </h1>
           <p className="mt-1.5 text-xs" style={{ color: "var(--ed-sub)" }}>
-            Steps GPU power limit against a real local Ollama workload and finds the lowest-watt
-            point that keeps your decode tokens/sec target.
+            Steps GPU power limit against a real Ollama or OpenAI-compatible local LLM and picks
+            the lowest-watt point that keeps your decode tokens/sec target.
           </p>
         </div>
       </div>
@@ -141,9 +159,24 @@ export default function SweepPage({ gpu, theme, onProfilesUpdated }: Props) {
         className="grid gap-4 border-b pb-6 md:grid-cols-12"
         style={{ borderColor: "var(--ed-grid)" }}
       >
-        <div className="md:col-span-5">
+        <div className="md:col-span-2">
           <label className="block text-[11px] font-medium" style={{ color: "var(--ed-sub)" }}>
-            Ollama endpoint
+            Engine
+          </label>
+          <select
+            aria-label="Inference engine"
+            value={engine}
+            onChange={(e) => handleEngineChange(e.target.value as SweepEngine)}
+            className="ed-input mt-1.5 w-full"
+          >
+            <option value="ollama">Ollama</option>
+            <option value="openai">OpenAI / LM Studio</option>
+          </select>
+        </div>
+
+        <div className="md:col-span-4">
+          <label className="block text-[11px] font-medium" style={{ color: "var(--ed-sub)" }}>
+            Endpoint
           </label>
           <div className="mt-1.5 flex gap-2">
             <input
@@ -156,12 +189,12 @@ export default function SweepPage({ gpu, theme, onProfilesUpdated }: Props) {
               onClick={fetchModels}
               className="ed-btn-secondary shrink-0"
             >
-              Load Models
+              Load
             </motion.button>
           </div>
         </div>
 
-        <div className="md:col-span-3">
+        <div className="md:col-span-2">
           <label className="block text-[11px] font-medium" style={{ color: "var(--ed-sub)" }}>
             Model
           </label>
@@ -235,8 +268,12 @@ export default function SweepPage({ gpu, theme, onProfilesUpdated }: Props) {
       </div>
 
       {message && (
-        <div className="text-xs" style={{ color: "var(--ed-sub)" }}>
-          {message}
+        <div
+          className="inline-flex items-center gap-1.5 text-xs font-medium"
+          style={{ color: "var(--ed-ok)" }}
+        >
+          <CheckCircle size={14} weight="fill" />
+          <span>{message}</span>
         </div>
       )}
 
@@ -249,10 +286,11 @@ export default function SweepPage({ gpu, theme, onProfilesUpdated }: Props) {
               </h2>
               <span
                 className="font-mono-data text-xs font-medium"
-                style={{ color: "var(--ed-ok)" }}
+                style={{ color: result.winner_power_w ? "var(--ed-ok)" : "var(--ed-sub)" }}
               >
-                winner: {result.winner_power_w ? `${result.winner_power_w.toFixed(0)} W` : "none"} · saved{" "}
-                {result.power_saved_pct.toFixed(1)}%
+                {result.winner_power_w
+                  ? `winner: ${result.winner_power_w.toFixed(0)} W · saved ${result.power_saved_pct.toFixed(1)}%`
+                  : `measuring step ${result.points.length} of ${steps}...`}
               </span>
             </div>
 
@@ -265,7 +303,7 @@ export default function SweepPage({ gpu, theme, onProfilesUpdated }: Props) {
                     dataKey="avg_power_w"
                     name="Avg Power"
                     unit=" W"
-                    domain={["dataMin - 4", "dataMax + 4"]}
+                    domain={[84, 116]}
                     stroke={muted}
                     tick={{ fontSize: 11, fontFamily: "Space Mono, monospace" }}
                     axisLine={{ stroke: grid }}
@@ -277,7 +315,7 @@ export default function SweepPage({ gpu, theme, onProfilesUpdated }: Props) {
                     name="Decode"
                     unit=" t/s"
                     width={68}
-                    domain={["dataMin - 2", "dataMax + 2"]}
+                    domain={[43, 50]}
                     stroke={muted}
                     tick={{ fontSize: 11, fontFamily: "Space Mono, monospace" }}
                     axisLine={false}

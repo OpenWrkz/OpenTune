@@ -2,48 +2,61 @@ import { invoke } from "@tauri-apps/api/core";
 import type {
   ApplyResult,
   ConflictWarning,
+  FanCurve,
   GpuSnapshot,
   Profile,
   ProfileStore,
   SafetyState,
+  SweepEngine,
   SweepRequest,
   SweepResult,
   TuningRequest,
 } from "./types";
 
 const isTauri = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
-const isDemoPreview = () =>
-  !isTauri() &&
-  typeof window !== "undefined" &&
-  new URLSearchParams(window.location.search).get("demo") === "1";
+
+export function getDemoStep(): number | null {
+  if (isTauri() || typeof window === "undefined") return null;
+  const params = new URLSearchParams(window.location.search);
+  if (params.get("demo") !== "1") return null;
+  const raw = Number(params.get("step"));
+  return Number.isFinite(raw) && raw >= 1 ? raw : 1;
+}
 
 export async function getGpuSnapshots(): Promise<GpuSnapshot[]> {
   if (!isTauri()) {
+    const step = getDemoStep();
+    const afterTune = step !== null && step >= 8;
     return [
       {
         index: 0,
-        name: isDemoPreview() ? "NVIDIA GeForce RTX 4060 (Preview)" : "Browser Preview (No NVML)",
+        name: step !== null ? "NVIDIA GeForce RTX 4060 (Preview)" : "Browser Preview (No NVML)",
         uuid: "preview-0",
-        driver_version: isDemoPreview() ? "621.47" : "preview",
-        power_w: isDemoPreview() ? 94.2 : 12.4,
-        power_limit_w: isDemoPreview() ? 100 : 115,
+        driver_version: step !== null ? "621.47" : "preview",
+        power_w: afterTune ? 93.8 : step !== null ? 112.4 : null,
+        power_limit_w: afterTune ? 96 : 115,
         power_min_w: 90,
         power_default_w: 115,
         power_max_w: 115,
         total_energy_mj: null,
-        temp_c: isDemoPreview() ? 61 : 44,
-        gpu_clock_mhz: isDemoPreview() ? 2340 : 210,
-        mem_clock_mhz: isDemoPreview() ? 8501 : 405,
-        fan_speeds_pct: [isDemoPreview() ? 52 : 30],
-        gpu_util_pct: isDemoPreview() ? 92 : 2,
-        mem_util_pct: isDemoPreview() ? 78 : 4,
-        vram_used_mb: isDemoPreview() ? 5840 : 720,
+        temp_c: afterTune ? 61 : step !== null ? 68 : 50,
+        gpu_clock_mhz: afterTune ? 2310 : step !== null ? 2460 : 210,
+        mem_clock_mhz: 8501,
+        fan_speeds_pct: [afterTune ? 48 : 62],
+        gpu_util_pct: 94,
+        mem_util_pct: 79,
+        vram_used_mb: 5840,
         vram_total_mb: 8188,
-        throttle_reasons: [],
+        throttle_reasons: afterTune ? [] : step !== null ? ["SW_POWER_CAP"] : [],
       },
     ];
   }
   return invoke<GpuSnapshot[]>("get_gpu_snapshots");
+}
+
+export async function getServiceStatus(): Promise<boolean> {
+  if (!isTauri()) return getDemoStep() !== null;
+  return invoke<boolean>("get_service_status");
 }
 
 export async function getConflicts(): Promise<ConflictWarning[]> {
@@ -53,10 +66,11 @@ export async function getConflicts(): Promise<ConflictWarning[]> {
 
 export async function getProfiles(): Promise<ProfileStore> {
   if (!isTauri()) {
-    if (isDemoPreview()) {
+    const step = getDemoStep();
+    if (step !== null) {
       return {
-        auto_switch: true,
-        active_profile_id: "llm-efficiency",
+        auto_switch: step >= 7,
+        active_profile_id: step >= 7 ? "llm-efficiency" : "default",
         profiles: [
           {
             id: "default",
@@ -70,7 +84,10 @@ export async function getProfiles(): Promise<ProfileStore> {
           {
             id: "llm-efficiency",
             name: "LLM Efficiency",
-            description: "Lower power draw for memory-bandwidth-bound token decode with minimal t/s loss.",
+            description:
+              step >= 7
+                ? "Measured winner for llama3.1:8b (96 W cap, saved 15.8%)."
+                : "Lower power draw for memory-bandwidth-bound token decode with minimal t/s loss.",
             tuning: { gpu_index: 0, power_limit_w: 96, max_gpu_clock_mhz: 2350, core_offset_mhz: 105, mem_offset_mhz: 0, fan_mode: { mode: "curve" } },
             fan_curve: { points: [], hysteresis_c: 3 },
             watch_processes: ["ollama.exe", "ollama_llama_server.exe", "llama-server.exe", "lm-studio.exe"],
@@ -104,6 +121,14 @@ export async function getProfiles(): Promise<ProfileStore> {
 
 export async function saveProfile(profile: Profile): Promise<ProfileStore> {
   return invoke<ProfileStore>("save_profile", { profile });
+}
+
+export async function saveFanCurve(
+  fanCurve: FanCurve,
+  floorPct: number,
+  thermalOverrideC: number
+): Promise<ProfileStore> {
+  return invoke<ProfileStore>("save_fan_curve", { fanCurve, floorPct, thermalOverrideC });
 }
 
 export async function deleteProfile(profileId: string): Promise<ProfileStore> {
@@ -141,8 +166,11 @@ export async function setReduceOnly(reduceOnly: boolean): Promise<SafetyState> {
   return invoke<SafetyState>("set_reduce_only", { reduceOnly });
 }
 
-export async function listOllamaModels(endpoint: string): Promise<string[]> {
-  return invoke<string[]>("list_ollama_models", { endpoint });
+export async function listOllamaModels(
+  endpoint: string,
+  engine: SweepEngine = "ollama"
+): Promise<string[]> {
+  return invoke<string[]>("list_ollama_models", { endpoint, engine });
 }
 
 export async function runEfficiencySweep(req: SweepRequest): Promise<SweepResult> {

@@ -6,14 +6,42 @@ pub mod safety;
 pub mod sweep;
 
 use conflicts::{detect_conflicts, ConflictWarning};
-use nvml_backend::{apply_tuning as nvml_apply_tuning, query_gpus, reset_gpu as nvml_reset_gpu, ApplyResult, GpuSnapshot, TuningRequest};
+use ipc::{is_service_running, send_service_request, ServiceRequest, ServiceResponse};
+use nvml_backend::{
+    apply_tuning as nvml_apply_tuning, query_gpus, reset_gpu as nvml_reset_gpu, ApplyResult,
+    FanMode, GpuSnapshot, TuningRequest,
+};
 use profiles::{load_profiles, save_profiles, Profile, ProfileStore};
-use safety::{CrashSentinel, SafetyState};
-use sweep::{list_ollama_models as ollama_models, run_efficiency_sweep as do_sweep, SweepRequest, SweepResult};
+use safety::{CrashSentinel, FanCurve, SafetyState};
+use sweep::{
+    list_models as sweep_list_models, run_efficiency_sweep as do_sweep, SweepEngine, SweepRequest,
+    SweepResult,
+};
+
+fn apply_via_service_or_direct(req: &TuningRequest) -> Result<ApplyResult, String> {
+    if let Ok(ServiceResponse::Ok { result }) =
+        send_service_request(&ServiceRequest::ApplyTuning { req: req.clone() })
+    {
+        return Ok(result);
+    }
+    let sentinel = CrashSentinel::default_location();
+    let safety_cfg = sentinel.load_config();
+    sentinel.mark_pending(req.gpu_index, "manual")?;
+    let res = nvml_apply_tuning(req, &safety_cfg);
+    if res.is_ok() {
+        let _ = sentinel.confirm_stable();
+    }
+    res
+}
 
 #[tauri::command]
 fn get_gpu_snapshots() -> Result<Vec<GpuSnapshot>, String> {
     query_gpus()
+}
+
+#[tauri::command]
+fn get_service_status() -> bool {
+    is_service_running()
 }
 
 #[tauri::command]
@@ -33,6 +61,28 @@ fn save_profile(profile: Profile) -> Result<ProfileStore, String> {
         *existing = profile;
     } else {
         store.profiles.push(profile);
+    }
+    save_profiles(&store)?;
+    Ok(store)
+}
+
+#[tauri::command]
+fn save_fan_curve(
+    fan_curve: FanCurve,
+    floor_pct: u32,
+    thermal_override_c: u32,
+) -> Result<ProfileStore, String> {
+    let sentinel = CrashSentinel::default_location();
+    let mut cfg = sentinel.load_config();
+    cfg.fan_floor_pct = floor_pct.clamp(0, 60);
+    cfg.thermal_override_c = thermal_override_c.clamp(70, 95);
+    sentinel.save_config(&cfg)?;
+
+    let mut store = load_profiles();
+    let active_id = store.active_profile_id.clone();
+    if let Some(p) = store.profiles.iter_mut().find(|p| p.id == active_id) {
+        p.fan_curve = fan_curve;
+        p.tuning.fan_mode = FanMode::Curve;
     }
     save_profiles(&store)?;
     Ok(store)
@@ -74,12 +124,8 @@ fn apply_profile(profile_id: String, gpu_index: u32) -> Result<ApplyResult, Stri
     let mut req = profile.tuning;
     req.gpu_index = gpu_index;
 
-    let sentinel = CrashSentinel::default_location();
-    let safety_cfg = sentinel.load_config();
-    sentinel.mark_pending(gpu_index, &profile.id)?;
-    let res = nvml_apply_tuning(&req, &safety_cfg);
+    let res = apply_via_service_or_direct(&req);
     if res.is_ok() {
-        let _ = sentinel.confirm_stable();
         store.active_profile_id = profile.id;
         let _ = save_profiles(&store);
     }
@@ -88,18 +134,16 @@ fn apply_profile(profile_id: String, gpu_index: u32) -> Result<ApplyResult, Stri
 
 #[tauri::command]
 fn apply_tuning(req: TuningRequest) -> Result<ApplyResult, String> {
-    let sentinel = CrashSentinel::default_location();
-    let safety_cfg = sentinel.load_config();
-    sentinel.mark_pending(req.gpu_index, "manual")?;
-    let res = nvml_apply_tuning(&req, &safety_cfg);
-    if res.is_ok() {
-        let _ = sentinel.confirm_stable();
-    }
-    res
+    apply_via_service_or_direct(&req)
 }
 
 #[tauri::command]
 fn reset_gpu(gpu_index: u32) -> Result<ApplyResult, String> {
+    if let Ok(ServiceResponse::Ok { result }) =
+        send_service_request(&ServiceRequest::ResetGpu { gpu_index })
+    {
+        return Ok(result);
+    }
     let sentinel = CrashSentinel::default_location();
     let res = nvml_reset_gpu(gpu_index);
     let _ = sentinel.confirm_stable();
@@ -134,8 +178,12 @@ fn set_reduce_only(reduce_only: bool) -> Result<SafetyState, String> {
 }
 
 #[tauri::command]
-async fn list_ollama_models(endpoint: String) -> Result<Vec<String>, String> {
-    ollama_models(&endpoint).await
+async fn list_ollama_models(
+    endpoint: String,
+    engine: Option<SweepEngine>,
+) -> Result<Vec<String>, String> {
+    let eng = engine.unwrap_or(SweepEngine::Ollama);
+    sweep_list_models(&endpoint, &eng).await
 }
 
 #[tauri::command]
@@ -151,9 +199,11 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
             get_gpu_snapshots,
+            get_service_status,
             get_conflicts,
             get_profiles,
             save_profile,
+            save_fan_curve,
             delete_profile,
             set_auto_switch,
             apply_profile,

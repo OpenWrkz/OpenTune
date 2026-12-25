@@ -3,9 +3,24 @@ use crate::safety::SafetyConfig;
 use serde::{Deserialize, Serialize};
 use std::time::Instant;
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SweepEngine {
+    Ollama,
+    Openai,
+}
+
+impl Default for SweepEngine {
+    fn default() -> Self {
+        Self::Ollama
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SweepRequest {
     pub gpu_index: u32,
+    #[serde(default)]
+    pub engine: SweepEngine,
     pub ollama_endpoint: String,
     pub model: String,
     pub steps: usize,
@@ -115,6 +130,16 @@ struct OllamaModel {
 }
 
 #[derive(Deserialize)]
+struct OpenAiModelsResponse {
+    data: Vec<OpenAiModel>,
+}
+
+#[derive(Deserialize)]
+struct OpenAiModel {
+    id: String,
+}
+
+#[derive(Deserialize)]
 struct OllamaGenerateResponse {
     eval_count: Option<u64>,
     eval_duration: Option<u64>,
@@ -122,22 +147,102 @@ struct OllamaGenerateResponse {
     prompt_eval_duration: Option<u64>,
 }
 
-pub async fn list_ollama_models(endpoint: &str) -> Result<Vec<String>, String> {
-    let url = format!("{}/api/tags", endpoint.trim_end_matches('/'));
+#[derive(Deserialize)]
+pub struct OpenAiChatResponse {
+    usage: Option<OpenAiUsage>,
+    timings: Option<OpenAiTimings>,
+}
+
+#[derive(Deserialize)]
+struct OpenAiUsage {
+    completion_tokens: Option<u64>,
+    prompt_tokens: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct OpenAiTimings {
+    predicted_per_second: Option<f64>,
+    prompt_per_second: Option<f64>,
+    prompt_ms: Option<f64>,
+}
+
+pub fn parse_openai_metrics(resp: &OpenAiChatResponse, elapsed_s: f64) -> (f64, f64, f64, f64) {
+    let eval_count = resp
+        .usage
+        .as_ref()
+        .and_then(|u| u.completion_tokens)
+        .unwrap_or(0) as f64;
+    let prompt_count = resp
+        .usage
+        .as_ref()
+        .and_then(|u| u.prompt_tokens)
+        .unwrap_or(0) as f64;
+
+    let decode_tps = resp
+        .timings
+        .as_ref()
+        .and_then(|t| t.predicted_per_second)
+        .unwrap_or_else(|| {
+            if elapsed_s > 0.0 {
+                eval_count / elapsed_s
+            } else {
+                0.0
+            }
+        });
+    let prefill_tps = resp
+        .timings
+        .as_ref()
+        .and_then(|t| t.prompt_per_second)
+        .unwrap_or(0.0);
+    let ttft_ms = resp
+        .timings
+        .as_ref()
+        .and_then(|t| t.prompt_ms)
+        .unwrap_or(0.0);
+
+    let _ = prompt_count;
+    (decode_tps, prefill_tps, ttft_ms, eval_count)
+}
+
+pub async fn list_models(endpoint: &str, engine: &SweepEngine) -> Result<Vec<String>, String> {
+    let base = endpoint.trim_end_matches('/');
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(5))
         .build()
         .map_err(|e| format!("http client error: {e}"))?;
-    let resp = client
-        .get(&url)
-        .send()
-        .await
-        .map_err(|e| format!("failed to reach Ollama at {url}: {e}"))?;
-    let parsed: OllamaTagsResponse = resp
-        .json()
-        .await
-        .map_err(|e| format!("invalid Ollama response: {e}"))?;
-    Ok(parsed.models.into_iter().map(|m| m.name).collect())
+
+    match engine {
+        SweepEngine::Ollama => {
+            let url = format!("{base}/api/tags");
+            let resp = client
+                .get(&url)
+                .send()
+                .await
+                .map_err(|e| format!("failed to reach Ollama at {url}: {e}"))?;
+            let parsed: OllamaTagsResponse = resp
+                .json()
+                .await
+                .map_err(|e| format!("invalid Ollama response: {e}"))?;
+            Ok(parsed.models.into_iter().map(|m| m.name).collect())
+        }
+        SweepEngine::Openai => {
+            let url = format!("{base}/v1/models");
+            let resp = client
+                .get(&url)
+                .send()
+                .await
+                .map_err(|e| format!("failed to reach OpenAI-compatible endpoint at {url}: {e}"))?;
+            let parsed: OpenAiModelsResponse = resp
+                .json()
+                .await
+                .map_err(|e| format!("invalid OpenAI /v1/models response: {e}"))?;
+            Ok(parsed.data.into_iter().map(|m| m.id).collect())
+        }
+    }
+}
+
+pub async fn list_ollama_models(endpoint: &str) -> Result<Vec<String>, String> {
+    list_models(endpoint, &SweepEngine::Ollama).await
 }
 
 const SWEEP_PROMPT: &str = "Explain how memory bandwidth limits autoregressive LLM token generation compared to prompt prefill compute. Keep the explanation concise and technical.";
@@ -158,7 +263,7 @@ pub async fn run_efficiency_sweep(
         .timeout(std::time::Duration::from_secs(120))
         .build()
         .map_err(|e| format!("http client error: {e}"))?;
-    let url = format!("{}/api/generate", req.ollama_endpoint.trim_end_matches('/'));
+    let base = req.ollama_endpoint.trim_end_matches('/');
 
     let mut points = Vec::new();
     for pl in steps {
@@ -183,38 +288,63 @@ pub async fn run_efficiency_sweep(
         let before = query_gpus()?.into_iter().find(|g| g.index == req.gpu_index);
         let t0 = Instant::now();
 
-        let body = serde_json::json!({
-            "model": req.model,
-            "prompt": SWEEP_PROMPT,
-            "stream": false,
-            "options": { "num_predict": 160, "temperature": 0.0 }
-        });
-        let resp = client
-            .post(&url)
-            .json(&body)
-            .send()
-            .await
-            .map_err(|e| format!("Ollama generate failed at {pl}W: {e}"))?;
-        let data: OllamaGenerateResponse = resp
-            .json()
-            .await
-            .map_err(|e| format!("Invalid Ollama generate JSON: {e}"))?;
+        let (decode_tps, prefill_tps, ttft_ms, eval_count) = match req.engine {
+            SweepEngine::Ollama => {
+                let url = format!("{base}/api/generate");
+                let body = serde_json::json!({
+                    "model": req.model,
+                    "prompt": SWEEP_PROMPT,
+                    "stream": false,
+                    "options": { "num_predict": 160, "temperature": 0.0 }
+                });
+                let resp = client
+                    .post(&url)
+                    .json(&body)
+                    .send()
+                    .await
+                    .map_err(|e| format!("Ollama generate failed at {pl}W: {e}"))?;
+                let data: OllamaGenerateResponse = resp
+                    .json()
+                    .await
+                    .map_err(|e| format!("Invalid Ollama generate JSON: {e}"))?;
+
+                let eval_count = data.eval_count.unwrap_or(0) as f64;
+                let eval_s = data.eval_duration.unwrap_or(1) as f64 / 1e9;
+                let prefill_count = data.prompt_eval_count.unwrap_or(0) as f64;
+                let prefill_s = data.prompt_eval_duration.unwrap_or(1) as f64 / 1e9;
+                (
+                    if eval_s > 0.0 { eval_count / eval_s } else { 0.0 },
+                    if prefill_s > 0.0 { prefill_count / prefill_s } else { 0.0 },
+                    prefill_s * 1000.0,
+                    eval_count,
+                )
+            }
+            SweepEngine::Openai => {
+                let url = format!("{base}/v1/chat/completions");
+                let body = serde_json::json!({
+                    "model": req.model,
+                    "messages": [{ "role": "user", "content": SWEEP_PROMPT }],
+                    "max_tokens": 160,
+                    "temperature": 0.0,
+                    "stream": false
+                });
+                let resp = client
+                    .post(&url)
+                    .json(&body)
+                    .send()
+                    .await
+                    .map_err(|e| format!("OpenAI chat completion failed at {pl}W: {e}"))?;
+                let data: OpenAiChatResponse = resp
+                    .json()
+                    .await
+                    .map_err(|e| format!("Invalid OpenAI chat JSON: {e}"))?;
+                let elapsed_s = t0.elapsed().as_secs_f64().max(0.001);
+                parse_openai_metrics(&data, elapsed_s)
+            }
+        };
 
         let elapsed_s = t0.elapsed().as_secs_f64().max(0.001);
         let after = query_gpus()?.into_iter().find(|g| g.index == req.gpu_index);
-
-        let eval_count = data.eval_count.unwrap_or(0) as f64;
-        let eval_s = data.eval_duration.unwrap_or(1) as f64 / 1e9;
-        let prefill_count = data.prompt_eval_count.unwrap_or(0) as f64;
-        let prefill_s = data.prompt_eval_duration.unwrap_or(1) as f64 / 1e9;
-
-        let decode_tps = if eval_s > 0.0 { eval_count / eval_s } else { 0.0 };
-        let prefill_tps = if prefill_s > 0.0 {
-            prefill_count / prefill_s
-        } else {
-            0.0
-        };
-        let ttft_ms = prefill_s * 1000.0;
 
         let (avg_power_w, joules_per_token) = match (
             before.as_ref().and_then(|b| b.total_energy_mj),
@@ -231,7 +361,7 @@ pub async fn run_efficiency_sweep(
                 (avg_w, jpt)
             }
             _ => {
-                let avg_w = after.as_ref().map(|a| a.power_w).unwrap_or(pl);
+                let avg_w = after.as_ref().and_then(|a| a.power_w).unwrap_or(pl);
                 let jpt = if decode_tps > 0.0 {
                     avg_w / decode_tps
                 } else {
@@ -289,6 +419,36 @@ mod tests {
     fn builds_monotonic_power_steps() {
         let s = build_power_steps(350.0, 200.0, 4);
         assert_eq!(s, vec![350.0, 300.0, 250.0, 200.0]);
+    }
+
+    #[test]
+    fn parses_openai_timings_and_fallback() {
+        let with_timings = OpenAiChatResponse {
+            usage: Some(OpenAiUsage {
+                completion_tokens: Some(120),
+                prompt_tokens: Some(40),
+            }),
+            timings: Some(OpenAiTimings {
+                predicted_per_second: Some(52.5),
+                prompt_per_second: Some(410.0),
+                prompt_ms: Some(97.5),
+            }),
+        };
+        let (dec, pre, ttft, cnt) = parse_openai_metrics(&with_timings, 3.0);
+        assert!((dec - 52.5).abs() < 0.001);
+        assert!((pre - 410.0).abs() < 0.001);
+        assert!((ttft - 97.5).abs() < 0.001);
+        assert!((cnt - 120.0).abs() < 0.001);
+
+        let fallback = OpenAiChatResponse {
+            usage: Some(OpenAiUsage {
+                completion_tokens: Some(100),
+                prompt_tokens: None,
+            }),
+            timings: None,
+        };
+        let (dec2, _, _, _) = parse_openai_metrics(&fallback, 2.0);
+        assert!((dec2 - 50.0).abs() < 0.001);
     }
 
     #[test]

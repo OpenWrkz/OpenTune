@@ -1,0 +1,33 @@
+name: Release
+on:
+  push:
+    tags:
+      - "v*"
+permissions:
+  contents: write
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+      - run: npm install
+      - run: npm run build
+      - run: cargo build --release --bins
+        working-directory: src-tauri
+      - run: npx tauri build
+      - name: Collect release artifacts and checksums
+        shell: pwsh
+        run: |
+          mkdir dist-release -Force | Out-Null
+          Copy-Item "src-tauri/target/release/opentune-cli.exe" dist-release/
+          Copy-Item "src-tauri/target/release/opentune-service.exe" dist-release/
+          Get-ChildItem "src-tauri/target/release/bundle" -Recurse -File -Include *.msi,*.exe | ForEach-Object { Copy-Item $_.FullName dist-release/ }
+          Get-FileHash -Algorithm SHA256 dist-release/* | ForEach-Object { "$($_.Hash.ToLower())  $($_.Path | Split-Path -Leaf)" } | Set-Content dist-release/SHA256SUMS.txt
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist-release/*
+          generate_release_notes: true

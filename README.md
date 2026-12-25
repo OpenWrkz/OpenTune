@@ -12,17 +12,19 @@
 
 [Design](docs/DESIGN.md) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md) · [Good first issues](https://github.com/OpenWrkz/OpenTune/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)
 
-<img src="assets/demo.gif" alt="OpenTune walkthrough across live telemetry, power and clock tuning, fan curves, Auto-Efficiency Pareto sweep, and workload profiles (browser preview data)." width="820" />
+<img src="assets/demo.gif" alt="OpenTune workflow: starts under 115 W load, runs an Auto-Efficiency sweep plotting the Pareto curve, saves the 96 W winner as the LLM Efficiency profile, enables auto-switching, and returns to telemetry showing lower power and temperature." width="820" />
 
-<sub>UI preview rendered with sample data. Real NVML values and Ollama sweep measurements appear when running locally on Windows with an NVIDIA GPU.</sub>
+<sub>Example workflow rendered with sample RTX 4060 data. Real NVML values and Ollama/OpenAI-compatible sweep measurements appear when running locally on Windows with an NVIDIA GPU.</sub>
 
 </div>
 
 OpenTune is an open-source, local-first GPU tuning app built with Tauri v2, Rust, and React. It uses NVIDIA's public NVML library (`nvml.dll`) with no custom kernel driver, no WinRing0, and no in-game overlay injection.
 
-Most tuning tools optimize for maximum clocks or ignore local AI workloads. OpenTune is built to lower power and heat while proving how your real workload performs — including an Auto-Efficiency sweep that measures local Ollama decode tokens/sec, average watts, and joules per token across power caps.
+Most tuning tools optimize for maximum clocks or ignore local AI workloads. OpenTune is built to lower power and heat while proving how your real workload performs — including an Auto-Efficiency sweep that measures local Ollama or OpenAI-compatible (LM Studio, vLLM, `llama-server`) decode tokens/sec, average watts, and joules per token across power caps.
 
 ## Install
+
+Download a release from [Releases](https://github.com/OpenWrkz/OpenTune/releases/latest) (built automatically on `v*` tags), or build from source.
 
 Prerequisites: Windows 10/11, an NVIDIA GPU and driver, Node.js 18+, Rust (`rustup` + `cargo`), and [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/).
 
@@ -33,7 +35,7 @@ npm install
 npm run tauri -- dev
 ```
 
-To build the headless CLI and service daemon:
+To build the headless CLI and Windows service daemon:
 
 ```sh
 cd src-tauri
@@ -44,11 +46,25 @@ cargo build --bins
 
 ### Desktop app
 
-1. **Telemetry** — live power draw, temperature, clocks, fan speeds, VRAM, throttle reasons, and CSV export.
+1. **Telemetry** — live power draw (shows `N/A` if the GPU/driver does not report it), temperature, clocks, fan speeds, VRAM, throttle reasons, and CSV export.
 2. **Tuning** — power limit slider clamped to NVML constraints, optional max GPU clock cap, core/memory offsets, a one-click Efficiency Undervolt preset (positive core offset + capped clock), and a Reduce-Only safe mode enabled by default.
-3. **Fan Curve** — curve editor with hysteresis, minimum fan floor, and mandatory firmware auto override threshold.
-4. **Auto-Efficiency** — select a local Ollama endpoint and model, set a minimum tokens/sec retention target (default 97%), run the sweep, inspect the watts-vs-t/s Pareto chart, and save the winning power cap to the `LLM Efficiency` profile.
-5. **Profiles** — manage `Stock Default`, `LLM Efficiency`, `Gaming Balanced`, and `Quiet / Idle` profiles with process-matching rules.
+3. **Fan Curve** — curve editor with hysteresis, minimum fan floor, mandatory firmware auto override threshold, and persistent **Save Curve**.
+4. **Auto-Efficiency** — select **Ollama** or **OpenAI / LM Studio**, set a minimum tokens/sec retention target (default 97%), run the sweep, inspect the watts-vs-t/s Pareto chart, and save the winning power cap to the `LLM Efficiency` profile.
+5. **Profiles** — manage `Stock Default`, `LLM Efficiency`, `Gaming Balanced`, and `Quiet / Idle` profiles with automatic process switching.
+
+### Background service (`opentune-service`)
+
+The service listens on `\\.\pipe\OpenTuneService` (used automatically by the desktop app when running), runs the live 2-second fan-curve watchdog and 4-second process auto-switch loop, and restores firmware auto fans on shutdown.
+
+```powershell
+# Run in foreground (Administrator)
+opentune-service.exe --console
+
+# Install / remove Windows Service (Administrator)
+opentune-service.exe --install
+sc.exe start OpenTuneService
+opentune-service.exe --uninstall
+```
 
 ### Headless CLI
 
@@ -59,10 +75,11 @@ opentune-cli conflicts
 opentune-cli profiles
 opentune-cli apply llm-efficiency --gpu 0
 opentune-cli reset --gpu 0
-opentune-cli sweep --gpu 0 --model llama3.1:8b --steps 5 --min-retention-pct 97
+opentune-cli sweep --gpu 0 --engine ollama --model llama3.1:8b --steps 5 --min-retention-pct 97
+opentune-cli sweep --gpu 0 --engine openai --endpoint http://127.0.0.1:1234 --model local-model
 ```
 
-Write commands (`apply`, `reset`, `sweep`) require Administrator privileges because NVML enforces permission checks on hardware limits.
+Write commands (`apply`, `reset`, `sweep`) require Administrator privileges unless executed via the installed `opentune-service`.
 
 ## Safety
 
@@ -75,16 +92,16 @@ Write commands (`apply`, `reset`, `sweep`) require Administrator privileges beca
 ## Privacy
 
 - All telemetry, profiles, and sweep results stay on your machine under `%APPDATA%\OpenWrkz\OpenTune`.
-- Network calls go only to the local Ollama endpoint you configure for Auto-Efficiency sweeps.
+- Network calls go only to the local Ollama or OpenAI-compatible endpoint you configure for Auto-Efficiency sweeps.
 - No accounts, subscriptions, or telemetry.
 
 ## Limitations
 
-- **Windows + NVIDIA MVP:** AMD (`ADLX`), Linux (`sysfs`/NVML), and motherboard/CPU fan control are planned for later phases.
-- **Public NVML only:** Per-point voltage/frequency curve editing requires undocumented NVAPI and is out of scope for MVP.
-- **Fan control varies by card:** Some AIB GPUs return `NotSupported` for NVML manual fan writes.
-- **Admin required for writes:** Read-only telemetry works unprivileged, but changing power limits, clocks, or fans requires Administrator rights (or the elevated `opentune-service` daemon).
-- **Unsigned builds:** Self-built or early release binaries are unsigned and may trigger Windows SmartScreen warnings.
+- **Windows + NVIDIA:** AMD (`ADLX`), Linux (`sysfs`/NVML), and motherboard/CPU fan control are not included.
+- **Public NVML only:** Per-point voltage/frequency curve editing requires undocumented NVAPI and is out of scope.
+- **Power/fan reporting varies by card:** Some AIB/OEM GPUs return `NotSupported` for NVML instant power draw (`N/A`) or manual fan writes.
+- **Admin required for writes:** Read-only telemetry works unprivileged, but changing power limits, clocks, or fans requires Administrator rights (or the installed `opentune-service`).
+- **Unsigned builds:** Early release binaries are unsigned and may trigger Windows SmartScreen warnings.
 - **Use at your own risk:** Hardware tuning can cause driver resets or system instability. Start in Reduce-Only mode.
 
 ## Contributing

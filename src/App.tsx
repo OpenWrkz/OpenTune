@@ -1,7 +1,14 @@
 import { Moon, Sun, Warning } from "@phosphor-icons/react";
 import { AnimatePresence, MotionConfig, motion } from "framer-motion";
 import { useEffect, useState } from "react";
-import { getConflicts, getGpuSnapshots, getProfiles, getSafetyState } from "./api";
+import {
+  getConflicts,
+  getDemoStep,
+  getGpuSnapshots,
+  getProfiles,
+  getSafetyState,
+  getServiceStatus,
+} from "./api";
 import FansPage from "./pages/FansPage";
 import ProfilesPage from "./pages/ProfilesPage";
 import SweepPage from "./pages/SweepPage";
@@ -27,6 +34,12 @@ const VALID_TABS: TabId[] = NAV.map((n) => n.id);
 const EASE_EDITORIAL = [0.16, 1, 0.3, 1] as const;
 
 function getInitialTab(): TabId {
+  const step = getDemoStep();
+  if (step !== null) {
+    if (step === 1 || step >= 8) return "telemetry";
+    if (step >= 2 && step <= 6) return "sweep";
+    if (step === 7) return "profiles";
+  }
   if (typeof window === "undefined") return "telemetry";
   const raw = new URLSearchParams(window.location.search).get("tab");
   return VALID_TABS.includes(raw as TabId) ? (raw as TabId) : "telemetry";
@@ -38,15 +51,26 @@ function getInitialTheme(): "dark" | "light" {
 }
 
 function getInitialHistory(): TelemetrySample[] {
-  if (typeof window === "undefined" || "__TAURI_INTERNALS__" in window) return [];
-  if (new URLSearchParams(window.location.search).get("demo") !== "1") return [];
-  const powers = [48, 52, 68, 86, 95, 98, 94, 96, 93, 95, 97, 94, 92, 95, 96, 94, 93, 95, 94, 94.2];
-  const temps = [46, 47, 50, 54, 57, 59, 60, 61, 61, 62, 62, 61, 61, 61, 62, 61, 61, 61, 61, 61];
+  const step = getDemoStep();
+  if (step === null) return [];
+  if (step >= 8) {
+    // Shows power & temp dropping cleanly after applying 96 W LLM Efficiency profile.
+    const powers = [112, 113, 111, 112, 110, 108, 98, 95, 94, 93.8, 94.1, 93.6, 93.9, 93.8, 93.7, 93.8];
+    const temps = [68, 68, 69, 68, 68, 67, 65, 63, 62, 61, 61, 61, 61, 61, 61, 61];
+    return powers.map((power_w, i) => ({
+      time: `22:04:${String(i * 3).padStart(2, "0")}`,
+      power_w,
+      temp_c: temps[i],
+      gpu_util_pct: 94,
+    }));
+  }
+  const powers = [58, 72, 92, 108, 112, 113, 111, 112.4, 112.1, 112.8, 111.9, 112.4, 112.2, 112.6, 112.0, 112.4];
+  const temps = [50, 54, 59, 64, 66, 67, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68];
   return powers.map((power_w, i) => ({
-    time: `21:50:${String(i * 2).padStart(2, "0")}`,
+    time: `22:02:${String(i * 3).padStart(2, "0")}`,
     power_w,
     temp_c: temps[i],
-    gpu_util_pct: i < 2 ? 25 : 92,
+    gpu_util_pct: i < 2 ? 40 : 94,
   }));
 }
 
@@ -58,6 +82,7 @@ export default function App() {
   const [history, setHistory] = useState<TelemetrySample[]>(getInitialHistory);
   const [conflicts, setConflicts] = useState<ConflictWarning[]>([]);
   const [safety, setSafety] = useState<SafetyState | null>(null);
+  const [serviceConnected, setServiceConnected] = useState(false);
   const [profileStore, setProfileStore] = useState<ProfileStore>({
     auto_switch: false,
     active_profile_id: "default",
@@ -82,6 +107,7 @@ export default function App() {
   useEffect(() => {
     getConflicts().then(setConflicts).catch(() => {});
     getSafetyState().then(setSafety).catch(() => {});
+    getServiceStatus().then(setServiceConnected).catch(() => {});
     refreshProfiles();
   }, []);
 
@@ -93,14 +119,14 @@ export default function App() {
         if (!active) return;
         setGpus(list);
         const current = list.find((g) => g.index === selectedGpu) ?? list[0];
-        if (current) {
+        if (current && current.power_w !== null) {
           const now = new Date();
           const label = now.toTimeString().slice(0, 8);
           setHistory((prev) => [
             ...prev.slice(-59),
             {
               time: label,
-              power_w: current.power_w,
+              power_w: current.power_w ?? 0,
               temp_c: current.temp_c,
               gpu_util_pct: current.gpu_util_pct,
             },
@@ -123,15 +149,14 @@ export default function App() {
   return (
     <MotionConfig reducedMotion="user">
       <div className="min-h-screen" style={{ backgroundColor: "var(--ed-bg)", color: "var(--ed-text)" }}>
-        {/* Centered Floating Frosted-Glass Pill Header (mirrors iamkrish.vercel.app) */}
+        {/* Centered Floating Frosted-Glass Pill Header (wordmark only, no logo) */}
         <header className="fixed inset-x-0 top-5 z-50 flex justify-center px-4">
-          <div className="ed-header-pill flex max-w-full items-center gap-4 rounded-full px-3 py-1.5 sm:gap-6 sm:px-4">
+          <div className="ed-header-pill flex max-w-full items-center gap-4 rounded-full px-4 py-1.5 sm:gap-6 sm:px-5">
             <button
               type="button"
               onClick={() => setTab("telemetry")}
-              className="flex shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap pr-1"
+              className="shrink-0 cursor-pointer whitespace-nowrap pr-1"
             >
-              <img src="/opentune-logo.png" alt="OpenTune" className="h-5 w-5 object-contain" />
               <span className="font-display text-sm font-bold lowercase" style={{ color: "var(--ed-text)" }}>
                 opentune
               </span>
@@ -235,7 +260,9 @@ export default function App() {
               {tab === "tuning" && (
                 <TuningPage gpu={gpu} safety={safety} onSafetyChange={setSafety} />
               )}
-              {tab === "fans" && <FansPage gpu={gpu} theme={theme} />}
+              {tab === "fans" && (
+                <FansPage gpu={gpu} theme={theme} onSaved={refreshProfiles} />
+              )}
               {tab === "sweep" && (
                 <SweepPage gpu={gpu} theme={theme} onProfilesUpdated={refreshProfiles} />
               )}
@@ -251,7 +278,8 @@ export default function App() {
           >
             <span>opentune v0.1.0 · public nvml only · zero kernel drivers</span>
             <span className="font-mono-data">
-              active profile: {profileStore.active_profile_id}
+              service: {serviceConnected ? "connected" : "direct nvml"} · profile:{" "}
+              {profileStore.active_profile_id}
             </span>
           </footer>
         </main>

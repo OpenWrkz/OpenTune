@@ -61,7 +61,7 @@ export default function TelemetryPage({ gpu, history, theme }: Props) {
   const metrics = [
     {
       label: "Power draw",
-      value: `${gpu.power_w.toFixed(1)} W`,
+      value: gpu.power_w !== null ? `${gpu.power_w.toFixed(1)} W` : "N/A",
       sub: `Limit ${gpu.power_limit_w.toFixed(0)} W · range ${gpu.power_min_w.toFixed(0)}–${gpu.power_max_w.toFixed(0)} W`,
     },
     {
@@ -161,6 +161,7 @@ export default function TelemetryPage({ gpu, history, theme }: Props) {
               <CartesianGrid stroke={gridColor} strokeDasharray="3 3" vertical={false} />
               <XAxis
                 dataKey="time"
+                minTickGap={42}
                 stroke={tempColor}
                 tick={{ fontSize: 11, fontFamily: "Space Mono, monospace" }}
                 axisLine={{ stroke: gridColor }}
