@@ -1,0 +1,50 @@
+[package]
+name = "opentune"
+version = "0.1.0"
+description = "Open-source, local-first GPU efficiency tuner with NVML telemetry, safe fan curves, and LLM auto-efficiency sweeps."
+authors = ["OpenWrkz contributors"]
+license = "MIT"
+edition = "2021"
+default-run = "opentune"
+
+[lib]
+name = "opentune_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "opentune"
+path = "src/main.rs"
+
+[[bin]]
+name = "opentune-cli"
+path = "src/bin/opentune-cli.rs"
+
+[[bin]]
+name = "opentune-service"
+path = "src/bin/opentune-service.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-opener = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+nvml-wrapper = "0.13"
+sysinfo = "0.33"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "io-util", "signal"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+dirs-next = "2"
+clap = { version = "4", features = ["derive"] }
+chrono = { version = "0.4", features = ["serde"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-service = "0.7"
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Pipes",
+] }
