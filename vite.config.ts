@@ -9,5 +9,9 @@ export default defineConfig({
     port: 1422,
     strictPort: true,
     host: "127.0.0.1",
+    // Cargo locks files in here while it builds, which crashes the watcher on Windows
+    watch: {
+      ignored: ["**/src-tauri/**"],
+    },
   },
 });
