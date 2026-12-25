@@ -89,6 +89,7 @@ export default function FansPage({ gpu }: Props) {
                   stroke="#8B5CF6"
                   strokeWidth={2}
                   dot={{ r: 4, fill: "#06B6D4" }}
+                  isAnimationActive={false}
                 />
               </LineChart>
             </ResponsiveContainer>

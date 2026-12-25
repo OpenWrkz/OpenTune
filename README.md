@@ -12,6 +12,10 @@
 
 [Design](docs/DESIGN.md) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md) · [Good first issues](https://github.com/OpenWrkz/OpenTune/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)
 
+<img src="assets/demo.gif" alt="OpenTune walkthrough across live telemetry, power and clock tuning, fan curves, Auto-Efficiency Pareto sweep, and workload profiles (browser preview data)." width="820" />
+
+<sub>UI preview rendered with sample data. Real NVML values and Ollama sweep measurements appear when running locally on Windows with an NVIDIA GPU.</sub>
+
 </div>
 
 OpenTune is an open-source, local-first GPU tuning app built with Tauri v2, Rust, and React. It uses NVIDIA's public NVML library (`nvml.dll`) with no custom kernel driver, no WinRing0, and no in-game overlay injection.

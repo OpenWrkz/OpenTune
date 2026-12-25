@@ -17,14 +17,36 @@ interface Props {
   onProfilesUpdated: () => void;
 }
 
+const isDemoPreview = () =>
+  typeof window !== "undefined" &&
+  !("__TAURI_INTERNALS__" in window) &&
+  new URLSearchParams(window.location.search).get("demo") === "1";
+
+const DEMO_SWEEP_RESULT: SweepResult = {
+  model: "llama3.1:8b",
+  gpu_name: "NVIDIA GeForce RTX 4060 (Sample UI Preview)",
+  baseline_tps: 48.2,
+  winner_power_w: 96,
+  power_saved_pct: 15.8,
+  points: [
+    { power_limit_w: 115, avg_power_w: 111.4, decode_tps: 48.2, prefill_tps: 620, ttft_ms: 48, joules_per_token: 2.311, retention_pct: 100.0, is_pareto: true, is_winner: false, applied_warning: null },
+    { power_limit_w: 109, avg_power_w: 105.8, decode_tps: 48.0, prefill_tps: 604, ttft_ms: 50, joules_per_token: 2.204, retention_pct: 99.6, is_pareto: true, is_winner: false, applied_warning: null },
+    { power_limit_w: 102, avg_power_w: 99.1, decode_tps: 47.6, prefill_tps: 582, ttft_ms: 53, joules_per_token: 2.082, retention_pct: 98.8, is_pareto: true, is_winner: false, applied_warning: null },
+    { power_limit_w: 96, avg_power_w: 93.8, decode_tps: 47.0, prefill_tps: 549, ttft_ms: 57, joules_per_token: 1.996, retention_pct: 97.5, is_pareto: true, is_winner: true, applied_warning: null },
+    { power_limit_w: 90, avg_power_w: 88.2, decode_tps: 44.6, prefill_tps: 505, ttft_ms: 63, joules_per_token: 1.978, retention_pct: 92.5, is_pareto: true, is_winner: false, applied_warning: null },
+  ],
+};
+
 export default function SweepPage({ gpu, onProfilesUpdated }: Props) {
   const [endpoint, setEndpoint] = useState("http://127.0.0.1:11434");
   const [models, setModels] = useState<string[]>([]);
-  const [model, setModel] = useState("");
+  const [model, setModel] = useState(() => (isDemoPreview() ? "llama3.1:8b" : ""));
   const [steps, setSteps] = useState(5);
   const [retention, setRetention] = useState(97);
   const [running, setRunning] = useState(false);
-  const [result, setResult] = useState<SweepResult | null>(null);
+  const [result, setResult] = useState<SweepResult | null>(() =>
+    isDemoPreview() ? DEMO_SWEEP_RESULT : null
+  );
   const [message, setMessage] = useState<string | null>(null);
 
   const fetchModels = async () => {
@@ -215,6 +237,7 @@ export default function SweepPage({ gpu, onProfilesUpdated }: Props) {
                     dataKey="avg_power_w"
                     name="Avg Power"
                     unit=" W"
+                    domain={["dataMin - 4", "dataMax + 4"]}
                     stroke="#64748B"
                     fontSize={11}
                   />
@@ -223,6 +246,7 @@ export default function SweepPage({ gpu, onProfilesUpdated }: Props) {
                     dataKey="decode_tps"
                     name="Decode"
                     unit=" t/s"
+                    domain={["dataMin - 2", "dataMax + 2"]}
                     stroke="#64748B"
                     fontSize={11}
                   />
@@ -233,7 +257,13 @@ export default function SweepPage({ gpu, onProfilesUpdated }: Props) {
                       fontSize: "12px",
                     }}
                   />
-                  <Scatter name="Sweep Points" data={result.points} fill="#06B6D4" />
+                  <Scatter
+                    name="Sweep Points"
+                    data={result.points}
+                    fill="#06B6D4"
+                    line={{ stroke: "#8B5CF6", strokeWidth: 2 }}
+                    isAnimationActive={false}
+                  />
                 </ScatterChart>
               </ResponsiveContainer>
             </div>

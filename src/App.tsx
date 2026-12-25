@@ -29,11 +29,32 @@ const NAV: { id: TabId; label: string; icon: typeof Pulse }[] = [
   { id: "profiles", label: "Profiles", icon: Stack },
 ];
 
+const VALID_TABS: TabId[] = ["telemetry", "tuning", "fans", "sweep", "profiles"];
+
+function getInitialTab(): TabId {
+  if (typeof window === "undefined") return "telemetry";
+  const raw = new URLSearchParams(window.location.search).get("tab");
+  return VALID_TABS.includes(raw as TabId) ? (raw as TabId) : "telemetry";
+}
+
+function getInitialHistory(): TelemetrySample[] {
+  if (typeof window === "undefined" || "__TAURI_INTERNALS__" in window) return [];
+  if (new URLSearchParams(window.location.search).get("demo") !== "1") return [];
+  const powers = [48, 52, 68, 86, 95, 98, 94, 96, 93, 95, 97, 94, 92, 95, 96, 94, 93, 95, 94, 94.2];
+  const temps = [46, 47, 50, 54, 57, 59, 60, 61, 61, 62, 62, 61, 61, 61, 62, 61, 61, 61, 61, 61];
+  return powers.map((power_w, i) => ({
+    time: `21:50:${String(i * 2).padStart(2, "0")}`,
+    power_w,
+    temp_c: temps[i],
+    gpu_util_pct: i < 2 ? 25 : 92,
+  }));
+}
+
 export default function App() {
-  const [tab, setTab] = useState<TabId>("telemetry");
+  const [tab, setTab] = useState<TabId>(getInitialTab);
   const [gpus, setGpus] = useState<GpuSnapshot[]>([]);
   const [selectedGpu, setSelectedGpu] = useState(0);
-  const [history, setHistory] = useState<TelemetrySample[]>([]);
+  const [history, setHistory] = useState<TelemetrySample[]>(getInitialHistory);
   const [conflicts, setConflicts] = useState<ConflictWarning[]>([]);
   const [safety, setSafety] = useState<SafetyState | null>(null);
   const [profileStore, setProfileStore] = useState<ProfileStore>({
