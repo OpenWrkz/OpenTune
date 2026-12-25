@@ -1,4 +1,5 @@
-import { FloppyDisk, Play } from "@phosphor-icons/react";
+import { CheckCircle, FloppyDisk, Play } from "@phosphor-icons/react";
+import { motion } from "framer-motion";
 import { useState } from "react";
 import {
   CartesianGrid,
@@ -14,6 +15,7 @@ import type { GpuSnapshot, SweepResult } from "../types";
 
 interface Props {
   gpu: GpuSnapshot | null;
+  theme: "dark" | "light";
   onProfilesUpdated: () => void;
 }
 
@@ -37,7 +39,7 @@ const DEMO_SWEEP_RESULT: SweepResult = {
   ],
 };
 
-export default function SweepPage({ gpu, onProfilesUpdated }: Props) {
+export default function SweepPage({ gpu, theme, onProfilesUpdated }: Props) {
   const [endpoint, setEndpoint] = useState("http://127.0.0.1:11434");
   const [models, setModels] = useState<string[]>([]);
   const [model, setModel] = useState(() => (isDemoPreview() ? "llama3.1:8b" : ""));
@@ -116,44 +118,59 @@ export default function SweepPage({ gpu, onProfilesUpdated }: Props) {
     }
   };
 
+  const accent = theme === "dark" ? "#7aa2ff" : "#2a6df4";
+  const muted = theme === "dark" ? "#84858a" : "#6e7074";
+  const grid = theme === "dark" ? "#232427" : "#e3e3e6";
+
   return (
-    <div className="space-y-5">
-      <div>
-        <h2 className="text-lg font-semibold text-white">Auto-Efficiency Sweep</h2>
-        <p className="text-xs text-slate-400">
-          Steps your GPU power limit against a real local Ollama workload and picks the lowest-watt
-          point that preserves your decode tokens/sec target.
-        </p>
+    <div className="space-y-8">
+      <div className="ed-section-header">
+        <div>
+          <h1 className="font-display text-3xl font-bold lowercase sm:text-4xl">
+            auto-efficiency
+          </h1>
+          <p className="mt-1.5 text-xs" style={{ color: "var(--ed-sub)" }}>
+            Steps GPU power limit against a real local Ollama workload and finds the lowest-watt
+            point that keeps your decode tokens/sec target.
+          </p>
+        </div>
       </div>
 
-      <div className="grid gap-3 rounded-lg border border-[#1F2430] bg-[#12151B] p-4 md:grid-cols-4">
-        <div className="md:col-span-2">
-          <label className="block text-[11px] uppercase tracking-wider text-slate-400">
-            Ollama Endpoint
+      {/* Inline editorial controls */}
+      <div
+        className="grid gap-4 border-b pb-6 md:grid-cols-12"
+        style={{ borderColor: "var(--ed-grid)" }}
+      >
+        <div className="md:col-span-5">
+          <label className="block text-[11px] font-medium" style={{ color: "var(--ed-sub)" }}>
+            Ollama endpoint
           </label>
-          <div className="mt-1 flex gap-2">
+          <div className="mt-1.5 flex gap-2">
             <input
               value={endpoint}
               onChange={(e) => setEndpoint(e.target.value)}
-              className="flex-1 rounded border border-[#283041] bg-[#0B0D10] px-2.5 py-1.5 font-mono text-xs text-white"
+              className="ed-input font-mono-data flex-1"
             />
-            <button
+            <motion.button
+              whileTap={{ scale: 0.96 }}
               onClick={fetchModels}
-              className="rounded border border-[#283041] bg-[#161A22] px-3 py-1.5 text-xs text-slate-200 hover:border-cyan-500/50"
+              className="ed-btn-secondary shrink-0"
             >
               Load Models
-            </button>
+            </motion.button>
           </div>
         </div>
 
-        <div>
-          <label className="block text-[11px] uppercase tracking-wider text-slate-400">Model</label>
+        <div className="md:col-span-3">
+          <label className="block text-[11px] font-medium" style={{ color: "var(--ed-sub)" }}>
+            Model
+          </label>
           <input
             list="ollama-models"
             value={model}
             onChange={(e) => setModel(e.target.value)}
             placeholder="llama3.1:8b"
-            className="mt-1 w-full rounded border border-[#283041] bg-[#0B0D10] px-2.5 py-1.5 font-mono text-xs text-white"
+            className="ed-input font-mono-data mt-1.5 w-full"
           />
           <datalist id="ollama-models">
             {models.map((m) => (
@@ -162,140 +179,174 @@ export default function SweepPage({ gpu, onProfilesUpdated }: Props) {
           </datalist>
         </div>
 
-        <div>
-          <label className="block text-[11px] uppercase tracking-wider text-slate-400">
-            Min t/s retention ({retention}%)
-          </label>
+        <div className="md:col-span-2">
+          <div className="flex justify-between text-[11px]" style={{ color: "var(--ed-sub)" }}>
+            <span>Steps</span>
+            <span className="font-mono-data">{steps}</span>
+          </div>
           <input
             type="range"
+            aria-label="Sweep steps"
+            min={2}
+            max={8}
+            value={steps}
+            onChange={(e) => setSteps(Number(e.target.value))}
+            className="ed-slider mt-3.5"
+          />
+        </div>
+
+        <div className="md:col-span-2">
+          <div className="flex justify-between text-[11px]" style={{ color: "var(--ed-sub)" }}>
+            <span>Min t/s</span>
+            <span className="font-mono-data">{retention}%</span>
+          </div>
+          <input
+            type="range"
+            aria-label="Minimum decode tokens per second retention"
             min={85}
             max={100}
             value={retention}
             onChange={(e) => setRetention(Number(e.target.value))}
-            className="mt-2.5 w-full accent-cyan-400"
+            className="ed-slider mt-3.5"
           />
         </div>
 
-        <div className="flex items-end gap-3 md:col-span-4">
-          <div className="w-32">
-            <label className="block text-[11px] uppercase tracking-wider text-slate-400">
-              Steps ({steps})
-            </label>
-            <input
-              type="range"
-              min={2}
-              max={8}
-              value={steps}
-              onChange={(e) => setSteps(Number(e.target.value))}
-              className="mt-1 w-full accent-violet-400"
-            />
-          </div>
-          <button
+        <div className="flex flex-wrap items-center gap-3 pt-1 md:col-span-12">
+          <motion.button
+            whileTap={{ scale: 0.96 }}
             disabled={running || !gpu || !model.trim()}
             onClick={handleRun}
-            className="inline-flex items-center gap-1.5 rounded-md bg-gradient-to-r from-cyan-500 to-violet-500 px-4 py-2 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-50"
+            className="ed-btn-primary"
           >
-            <Play size={14} weight="fill" />
+            <Play size={13} weight="fill" />
             {running ? "Sweeping..." : "Run Auto-Efficiency Sweep"}
-          </button>
+          </motion.button>
           {result?.winner_power_w && (
-            <button
+            <motion.button
+              whileTap={{ scale: 0.96 }}
               onClick={handleSaveWinner}
-              className="inline-flex items-center gap-1.5 rounded-md border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs font-medium text-emerald-200 hover:bg-emerald-500/20"
+              className="ed-btn-secondary"
             >
-              <FloppyDisk size={14} />
+              <FloppyDisk size={14} style={{ color: "var(--ed-ok)" }} />
               Save {result.winner_power_w.toFixed(0)} W Winner as LLM Profile
-            </button>
+            </motion.button>
           )}
         </div>
       </div>
 
       {message && (
-        <div className="rounded-lg border border-[#283041] bg-[#12151B] p-3 text-xs text-slate-200">
+        <div className="text-xs" style={{ color: "var(--ed-sub)" }}>
           {message}
         </div>
       )}
 
       {result && (
-        <div className="space-y-4">
-          <div className="rounded-lg border border-[#1F2430] bg-[#12151B] p-4">
-            <div className="mb-2 flex items-center justify-between text-xs">
-              <span className="font-medium uppercase tracking-wider text-slate-400">
-                Pareto Chart: Avg Power (W) vs Decode Speed (t/s)
-              </span>
-              <span className="text-emerald-300">
-                Winner: {result.winner_power_w ? `${result.winner_power_w.toFixed(0)} W` : "None"}{" "}
-                · Saved {result.power_saved_pct.toFixed(1)}%
+        <div className="space-y-8">
+          <section className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="font-display text-lg font-semibold lowercase">
+                pareto frontier · watts vs decode speed
+              </h2>
+              <span
+                className="font-mono-data text-xs font-medium"
+                style={{ color: "var(--ed-ok)" }}
+              >
+                winner: {result.winner_power_w ? `${result.winner_power_w.toFixed(0)} W` : "none"} · saved{" "}
+                {result.power_saved_pct.toFixed(1)}%
               </span>
             </div>
-            <div className="h-60">
+
+            <div className="h-64 w-full">
               <ResponsiveContainer width="100%" height="100%">
-                <ScatterChart>
-                  <CartesianGrid stroke="#1F2430" strokeDasharray="3 3" />
+                <ScatterChart margin={{ top: 10, right: 28, left: 10, bottom: 0 }}>
+                  <CartesianGrid stroke={grid} strokeDasharray="3 3" vertical={false} />
                   <XAxis
                     type="number"
                     dataKey="avg_power_w"
                     name="Avg Power"
                     unit=" W"
                     domain={["dataMin - 4", "dataMax + 4"]}
-                    stroke="#64748B"
-                    fontSize={11}
+                    stroke={muted}
+                    tick={{ fontSize: 11, fontFamily: "Space Mono, monospace" }}
+                    axisLine={{ stroke: grid }}
+                    tickLine={false}
                   />
                   <YAxis
                     type="number"
                     dataKey="decode_tps"
                     name="Decode"
                     unit=" t/s"
+                    width={68}
                     domain={["dataMin - 2", "dataMax + 2"]}
-                    stroke="#64748B"
-                    fontSize={11}
+                    stroke={muted}
+                    tick={{ fontSize: 11, fontFamily: "Space Mono, monospace" }}
+                    axisLine={false}
+                    tickLine={false}
                   />
                   <Tooltip
                     contentStyle={{
-                      backgroundColor: "#0F1218",
-                      border: "1px solid #283041",
+                      backgroundColor: theme === "dark" ? "#17181b" : "#ffffff",
+                      border: `1px solid ${grid}`,
+                      borderRadius: "8px",
                       fontSize: "12px",
+                      fontFamily: "Space Mono, monospace",
                     }}
                   />
                   <Scatter
                     name="Sweep Points"
                     data={result.points}
-                    fill="#06B6D4"
-                    line={{ stroke: "#8B5CF6", strokeWidth: 2 }}
+                    fill={accent}
+                    line={{ stroke: accent, strokeWidth: 2 }}
                     isAnimationActive={false}
                   />
                 </ScatterChart>
               </ResponsiveContainer>
             </div>
-          </div>
+          </section>
 
-          <div className="overflow-x-auto rounded-lg border border-[#1F2430] bg-[#12151B]">
-            <table className="w-full text-left text-xs">
-              <thead className="border-b border-[#1F2430] text-[11px] uppercase tracking-wider text-slate-400">
-                <tr>
-                  <th className="px-4 py-2.5">Cap</th>
-                  <th className="px-4 py-2.5">Avg W</th>
-                  <th className="px-4 py-2.5">Decode t/s</th>
-                  <th className="px-4 py-2.5">Retention</th>
-                  <th className="px-4 py-2.5">J / token</th>
-                  <th className="px-4 py-2.5">Status</th>
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse text-left text-xs">
+              <thead>
+                <tr
+                  className="border-b text-[11px] font-medium lowercase"
+                  style={{ borderColor: "var(--ed-line)", color: "var(--ed-sub)" }}
+                >
+                  <th className="py-2.5 pr-4">cap</th>
+                  <th className="px-4 py-2.5">avg power</th>
+                  <th className="px-4 py-2.5">decode t/s</th>
+                  <th className="px-4 py-2.5">retention</th>
+                  <th className="px-4 py-2.5">j / token</th>
+                  <th className="py-2.5 pl-4 text-right">status</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#1F2430] font-mono tabular-nums">
+              <tbody className="font-mono-data divide-y" style={{ borderColor: "var(--ed-grid)" }}>
                 {result.points.map((p) => (
-                  <tr key={p.power_limit_w} className={p.is_winner ? "bg-emerald-500/10" : ""}>
-                    <td className="px-4 py-2">{p.power_limit_w.toFixed(0)} W</td>
-                    <td className="px-4 py-2">{p.avg_power_w.toFixed(1)} W</td>
-                    <td className="px-4 py-2">{p.decode_tps.toFixed(2)}</td>
-                    <td className="px-4 py-2">{p.retention_pct.toFixed(1)}%</td>
-                    <td className="px-4 py-2">{p.joules_per_token.toFixed(3)}</td>
-                    <td className="px-4 py-2 font-sans">
+                  <tr
+                    key={p.power_limit_w}
+                    className="transition-colors hover:bg-[var(--ed-hover)]"
+                    style={{
+                      borderColor: "var(--ed-grid)",
+                      backgroundColor: p.is_winner ? "var(--ed-ok-soft)" : undefined,
+                    }}
+                  >
+                    <td className="py-3 pr-4 font-semibold">{p.power_limit_w.toFixed(0)} W</td>
+                    <td className="px-4 py-3">{p.avg_power_w.toFixed(1)} W</td>
+                    <td className="px-4 py-3">{p.decode_tps.toFixed(2)}</td>
+                    <td className="px-4 py-3">{p.retention_pct.toFixed(1)}%</td>
+                    <td className="px-4 py-3">{p.joules_per_token.toFixed(3)}</td>
+                    <td className="py-3 pl-4 text-right font-sans">
                       {p.is_winner ? (
-                        <span className="text-emerald-300">Winner</span>
+                        <span
+                          className="inline-flex items-center gap-1 font-semibold"
+                          style={{ color: "var(--ed-ok)" }}
+                        >
+                          <CheckCircle size={13} weight="fill" />
+                          Winner
+                        </span>
                       ) : p.is_pareto ? (
-                        <span className="text-cyan-300">Pareto</span>
+                        <span style={{ color: "var(--ed-accent)" }}>Pareto</span>
                       ) : (
-                        <span className="text-slate-500">—</span>
+                        <span style={{ color: "var(--ed-faint)" }}>—</span>
                       )}
                     </td>
                   </tr>

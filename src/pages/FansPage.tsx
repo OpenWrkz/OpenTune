@@ -13,6 +13,7 @@ import type { FanCurvePoint, GpuSnapshot } from "../types";
 
 interface Props {
   gpu: GpuSnapshot | null;
+  theme: "dark" | "light";
 }
 
 const DEFAULT_POINTS: FanCurvePoint[] = [
@@ -23,7 +24,7 @@ const DEFAULT_POINTS: FanCurvePoint[] = [
   { temp_c: 85, fan_pct: 100 },
 ];
 
-export default function FansPage({ gpu }: Props) {
+export default function FansPage({ gpu, theme }: Props) {
   const [points, setPoints] = useState<FanCurvePoint[]>(DEFAULT_POINTS);
   const [hysteresis, setHysteresis] = useState(3);
   const [floorPct, setFloorPct] = useState(30);
@@ -36,59 +37,86 @@ export default function FansPage({ gpu }: Props) {
   };
 
   const sorted = [...points].sort((a, b) => a.temp_c - b.temp_c);
+  const accent = theme === "dark" ? "#7aa2ff" : "#2a6df4";
+  const warn = theme === "dark" ? "#fbbf24" : "#b45309";
+  const muted = theme === "dark" ? "#84858a" : "#6e7074";
+  const grid = theme === "dark" ? "#232427" : "#e3e3e6";
 
   return (
-    <div className="space-y-5">
-      <div>
-        <h2 className="text-lg font-semibold text-white">GPU Fan Curve</h2>
-        <p className="text-xs text-slate-400">
-          Software curve with hysteresis, minimum floor, and mandatory firmware auto override at{" "}
-          {overrideC} °C. Default fan policy is restored on exit or crash.
-        </p>
+    <div className="space-y-8">
+      <div className="ed-section-header">
+        <div>
+          <h1 className="font-display text-3xl font-bold lowercase sm:text-4xl">fan curve</h1>
+          <p className="mt-1.5 text-xs" style={{ color: "var(--ed-sub)" }}>
+            Software curve with hysteresis, minimum floor, and firmware auto override at{" "}
+            {overrideC} °C. Restores default fan policy on exit or crash.
+          </p>
+        </div>
       </div>
 
-      <div className="grid gap-4 lg:grid-cols-3">
-        <div className="rounded-lg border border-[#1F2430] bg-[#12151B] p-4 lg:col-span-2">
-          <div className="h-64">
+      <div className="grid gap-10 lg:grid-cols-12">
+        <div className="lg:col-span-8">
+          <div className="h-80 w-full">
             <ResponsiveContainer width="100%" height="100%">
-              <LineChart data={sorted}>
-                <CartesianGrid stroke="#1F2430" strokeDasharray="3 3" />
+              <LineChart data={sorted} margin={{ top: 12, right: 16, left: -12, bottom: 4 }}>
+                <CartesianGrid stroke={grid} strokeDasharray="3 3" vertical={false} />
                 <XAxis
                   dataKey="temp_c"
                   unit="°C"
-                  stroke="#64748B"
-                  fontSize={11}
+                  stroke={muted}
+                  tick={{ fontSize: 11, fontFamily: "Space Mono, monospace" }}
                   type="number"
                   domain={[20, 95]}
+                  axisLine={{ stroke: grid }}
+                  tickLine={false}
                 />
-                <YAxis unit="%" stroke="#64748B" fontSize={11} domain={[0, 100]} />
+                <YAxis
+                  unit="%"
+                  stroke={muted}
+                  tick={{ fontSize: 11, fontFamily: "Space Mono, monospace" }}
+                  domain={[0, 100]}
+                  axisLine={false}
+                  tickLine={false}
+                />
                 <Tooltip
                   contentStyle={{
-                    backgroundColor: "#0F1218",
-                    border: "1px solid #283041",
+                    backgroundColor: theme === "dark" ? "#17181b" : "#ffffff",
+                    border: `1px solid ${grid}`,
+                    borderRadius: "8px",
                     fontSize: "12px",
+                    fontFamily: "Space Mono, monospace",
                   }}
                 />
                 {gpu && (
                   <ReferenceLine
                     x={gpu.temp_c}
-                    stroke="#06B6D4"
+                    stroke={accent}
                     strokeDasharray="4 4"
-                    label={{ value: `${gpu.temp_c}°C`, fill: "#06B6D4", fontSize: 11 }}
+                    label={{
+                      value: `${gpu.temp_c}°C`,
+                      fill: accent,
+                      fontSize: 11,
+                      position: "insideTopLeft",
+                    }}
                   />
                 )}
                 <ReferenceLine
                   x={overrideC}
-                  stroke="#F59E0B"
-                  label={{ value: "Auto override", fill: "#F59E0B", fontSize: 10 }}
+                  stroke={warn}
+                  label={{
+                    value: "auto override",
+                    fill: warn,
+                    fontSize: 10,
+                    position: "insideTopRight",
+                  }}
                 />
                 <Line
                   type="linear"
                   dataKey="fan_pct"
                   name="Fan %"
-                  stroke="#8B5CF6"
+                  stroke={accent}
                   strokeWidth={2}
-                  dot={{ r: 4, fill: "#06B6D4" }}
+                  dot={{ r: 4, fill: accent, strokeWidth: 0 }}
                   isAnimationActive={false}
                 />
               </LineChart>
@@ -96,67 +124,80 @@ export default function FansPage({ gpu }: Props) {
           </div>
         </div>
 
-        <div className="space-y-4 rounded-lg border border-[#1F2430] bg-[#12151B] p-4">
-          <div className="space-y-1">
+        <div
+          className="space-y-6 border-t pt-6 lg:col-span-4 lg:border-l lg:border-t-0 lg:pl-8 lg:pt-0"
+          style={{ borderColor: "var(--ed-grid)" }}
+        >
+          <div className="space-y-2">
             <div className="flex justify-between text-xs">
-              <span className="text-slate-300">Hysteresis</span>
-              <span className="font-mono text-cyan-300">{hysteresis} °C</span>
+              <span style={{ color: "var(--ed-sub)" }}>Hysteresis</span>
+              <span className="font-mono-data font-semibold">{hysteresis} °C</span>
             </div>
             <input
               type="range"
+              aria-label="Hysteresis"
               min={0}
               max={10}
               value={hysteresis}
               onChange={(e) => setHysteresis(Number(e.target.value))}
-              className="w-full accent-cyan-400"
+              className="ed-slider"
             />
           </div>
 
-          <div className="space-y-1">
+          <div className="space-y-2">
             <div className="flex justify-between text-xs">
-              <span className="text-slate-300">Minimum Fan Floor</span>
-              <span className="font-mono text-cyan-300">{floorPct}%</span>
+              <span style={{ color: "var(--ed-sub)" }}>Minimum floor</span>
+              <span className="font-mono-data font-semibold">{floorPct}%</span>
             </div>
             <input
               type="range"
+              aria-label="Minimum fan floor"
               min={0}
               max={60}
               value={floorPct}
               onChange={(e) => setFloorPct(Number(e.target.value))}
-              className="w-full accent-cyan-400"
+              className="ed-slider"
             />
           </div>
 
-          <div className="space-y-1">
+          <div className="space-y-2">
             <div className="flex justify-between text-xs">
-              <span className="text-slate-300">Firmware Auto Override</span>
-              <span className="font-mono text-amber-300">{overrideC} °C</span>
+              <span style={{ color: "var(--ed-sub)" }}>Thermal auto override</span>
+              <span className="font-mono-data font-semibold" style={{ color: "var(--ed-warn)" }}>
+                {overrideC} °C
+              </span>
             </div>
             <input
               type="range"
+              aria-label="Thermal auto override"
               min={70}
               max={92}
               value={overrideC}
               onChange={(e) => setOverrideC(Number(e.target.value))}
-              className="w-full accent-amber-400"
+              className="ed-slider"
             />
           </div>
 
-          <div className="space-y-2 border-t border-[#1F2430] pt-3">
-            <div className="text-[11px] uppercase tracking-wider text-slate-400">Curve Points</div>
+          <div className="space-y-2 border-t pt-5" style={{ borderColor: "var(--ed-grid)" }}>
+            <div className="grid grid-cols-2 gap-2 text-[11px]" style={{ color: "var(--ed-faint)" }}>
+              <span>Temp (°C)</span>
+              <span>Fan (%)</span>
+            </div>
             {points.map((pt, idx) => (
               <div key={idx} className="grid grid-cols-2 gap-2">
                 <input
                   type="number"
+                  aria-label={`Point ${idx + 1} temperature`}
                   value={pt.temp_c}
                   onChange={(e) => updatePoint(idx, "temp_c", Number(e.target.value))}
-                  className="rounded border border-[#283041] bg-[#0B0D10] px-2 py-1 font-mono text-xs text-white"
+                  className="ed-input font-mono-data !py-1"
                 />
                 <input
                   type="number"
+                  aria-label={`Point ${idx + 1} fan percent`}
                   value={pt.fan_pct}
                   onChange={(e) => updatePoint(idx, "fan_pct", Number(e.target.value))}
-                  className="rounded border border-[#283041] bg-[#0B0D10] px-2 py-1 font-mono text-xs text-white"
+                  className="ed-input font-mono-data !py-1"
                 />
               </div>
             ))}

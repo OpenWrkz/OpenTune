@@ -1,11 +1,5 @@
-import {
-  ChartScatter,
-  Fan,
-  Pulse,
-  SlidersHorizontal,
-  Stack,
-  Warning,
-} from "@phosphor-icons/react";
+import { Moon, Sun, Warning } from "@phosphor-icons/react";
+import { AnimatePresence, MotionConfig, motion } from "framer-motion";
 import { useEffect, useState } from "react";
 import { getConflicts, getGpuSnapshots, getProfiles, getSafetyState } from "./api";
 import FansPage from "./pages/FansPage";
@@ -21,20 +15,26 @@ import type {
   TabId,
 } from "./types";
 
-const NAV: { id: TabId; label: string; icon: typeof Pulse }[] = [
-  { id: "telemetry", label: "Telemetry", icon: Pulse },
-  { id: "tuning", label: "Tuning", icon: SlidersHorizontal },
-  { id: "fans", label: "Fan Curve", icon: Fan },
-  { id: "sweep", label: "Auto-Efficiency", icon: ChartScatter },
-  { id: "profiles", label: "Profiles", icon: Stack },
+const NAV: { id: TabId; label: string }[] = [
+  { id: "telemetry", label: "telemetry" },
+  { id: "tuning", label: "tuning" },
+  { id: "fans", label: "fan curve" },
+  { id: "sweep", label: "auto-efficiency" },
+  { id: "profiles", label: "profiles" },
 ];
 
-const VALID_TABS: TabId[] = ["telemetry", "tuning", "fans", "sweep", "profiles"];
+const VALID_TABS: TabId[] = NAV.map((n) => n.id);
+const EASE_EDITORIAL = [0.16, 1, 0.3, 1] as const;
 
 function getInitialTab(): TabId {
   if (typeof window === "undefined") return "telemetry";
   const raw = new URLSearchParams(window.location.search).get("tab");
   return VALID_TABS.includes(raw as TabId) ? (raw as TabId) : "telemetry";
+}
+
+function getInitialTheme(): "dark" | "light" {
+  if (typeof document === "undefined") return "dark";
+  return document.documentElement.getAttribute("data-theme") === "light" ? "light" : "dark";
 }
 
 function getInitialHistory(): TelemetrySample[] {
@@ -52,6 +52,7 @@ function getInitialHistory(): TelemetrySample[] {
 
 export default function App() {
   const [tab, setTab] = useState<TabId>(getInitialTab);
+  const [theme, setTheme] = useState<"dark" | "light">(getInitialTheme);
   const [gpus, setGpus] = useState<GpuSnapshot[]>([]);
   const [selectedGpu, setSelectedGpu] = useState(0);
   const [history, setHistory] = useState<TelemetrySample[]>(getInitialHistory);
@@ -65,6 +66,17 @@ export default function App() {
 
   const refreshProfiles = () => {
     getProfiles().then(setProfileStore).catch(() => {});
+  };
+
+  const toggleTheme = () => {
+    const next = theme === "dark" ? "light" : "dark";
+    setTheme(next);
+    document.documentElement.setAttribute("data-theme", next);
+    try {
+      localStorage.setItem("opentune-theme", next);
+    } catch {
+      // Ignore storage errors in restricted webviews.
+    }
   };
 
   useEffect(() => {
@@ -95,7 +107,7 @@ export default function App() {
           ]);
         }
       } catch {
-        // Keep UI usable if NVML is unavailable in dev preview.
+        // Keep UI usable when NVML is unavailable in preview.
       }
     };
     poll();
@@ -109,83 +121,141 @@ export default function App() {
   const gpu = gpus.find((g) => g.index === selectedGpu) ?? gpus[0] ?? null;
 
   return (
-    <div className="flex min-h-screen bg-[#0B0D10] text-[#E6E9EF]">
-      <aside className="flex w-60 shrink-0 flex-col border-r border-[#1F2430] bg-[#0E1116] p-4">
-        <div className="flex items-center gap-2.5 px-1 pb-5">
-          <img src="/opentune-logo.png" alt="OpenTune" className="h-8 w-8 object-contain" />
-          <div>
-            <div className="text-sm font-semibold tracking-tight text-white">OpenTune</div>
-            <div className="text-[11px] text-slate-500">v0.1.0 · NVML</div>
-          </div>
-        </div>
+    <MotionConfig reducedMotion="user">
+      <div className="min-h-screen" style={{ backgroundColor: "var(--ed-bg)", color: "var(--ed-text)" }}>
+        {/* Centered Floating Frosted-Glass Pill Header (mirrors iamkrish.vercel.app) */}
+        <header className="fixed inset-x-0 top-5 z-50 flex justify-center px-4">
+          <div className="ed-header-pill flex max-w-full items-center gap-4 rounded-full px-3 py-1.5 sm:gap-6 sm:px-4">
+            <button
+              type="button"
+              onClick={() => setTab("telemetry")}
+              className="flex shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap pr-1"
+            >
+              <img src="/opentune-logo.png" alt="OpenTune" className="h-5 w-5 object-contain" />
+              <span className="font-display text-sm font-bold lowercase" style={{ color: "var(--ed-text)" }}>
+                opentune
+              </span>
+            </button>
 
-        <nav className="space-y-1">
-          {NAV.map((item) => {
-            const Icon = item.icon;
-            const isActive = tab === item.id;
-            return (
-              <button
-                key={item.id}
-                onClick={() => setTab(item.id)}
-                className={`flex w-full items-center gap-2.5 rounded-md px-3 py-2 text-left text-xs font-medium transition ${
-                  isActive
-                    ? "bg-[#171C25] text-white"
-                    : "text-slate-400 hover:bg-[#131720] hover:text-slate-200"
-                }`}
+            <nav aria-label="Primary navigation" className="flex items-center gap-0.5 overflow-x-auto">
+              {NAV.map((item) => {
+                const active = tab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    aria-current={active ? "page" : undefined}
+                    onClick={() => setTab(item.id)}
+                    className={`relative cursor-pointer whitespace-nowrap rounded-full px-3 py-1.5 text-[12px] font-semibold lowercase transition-colors ${
+                      active ? "ed-nav-active" : ""
+                    }`}
+                    style={{
+                      color: active ? "var(--ed-text)" : "var(--ed-sub)",
+                    }}
+                  >
+                    {active && (
+                      <motion.span
+                        layoutId="opentune-nav-pill"
+                        transition={{ duration: 0.28, ease: EASE_EDITORIAL }}
+                        className="absolute inset-0 rounded-full"
+                        style={{
+                          backgroundColor: "var(--ed-chip)",
+                          border: "1px solid var(--ed-surface-border)",
+                        }}
+                      />
+                    )}
+                    <span className="relative z-10">{item.label}</span>
+                  </button>
+                );
+              })}
+            </nav>
+
+            <div className="flex shrink-0 items-center gap-2 border-l pl-3" style={{ borderColor: "var(--ed-grid)" }}>
+              <select
+                aria-label="Active GPU"
+                value={selectedGpu}
+                onChange={(e) => setSelectedGpu(Number(e.target.value))}
+                className="max-w-[130px] cursor-pointer rounded-full border bg-transparent px-2.5 py-1 text-[11px] font-medium focus:outline-none"
+                style={{
+                  borderColor: "var(--ed-surface-border)",
+                  color: "var(--ed-sub)",
+                  backgroundColor: "var(--ed-surface)",
+                }}
               >
-                <Icon size={16} className={isActive ? "text-cyan-400" : ""} />
-                {item.label}
-              </button>
-            );
-          })}
-        </nav>
+                {gpus.length === 0 ? (
+                  <option value={0}>no gpu</option>
+                ) : (
+                  gpus.map((g) => (
+                    <option key={g.index} value={g.index}>
+                      gpu {g.index}
+                    </option>
+                  ))
+                )}
+              </select>
 
-        <div className="mt-auto space-y-2 border-t border-[#1F2430] pt-4 text-xs">
-          <label className="block text-[10px] uppercase tracking-wider text-slate-500">
-            Active GPU
-          </label>
-          <select
-            value={selectedGpu}
-            onChange={(e) => setSelectedGpu(Number(e.target.value))}
-            className="w-full rounded border border-[#283041] bg-[#0B0D10] px-2 py-1.5 text-xs text-slate-200"
-          >
-            {gpus.length === 0 ? (
-              <option value={0}>No GPU detected</option>
-            ) : (
-              gpus.map((g) => (
-                <option key={g.index} value={g.index}>
-                  #{g.index} {g.name}
-                </option>
-              ))
-            )}
-          </select>
-          <div className="text-[11px] text-slate-500">
-            Profile: <span className="text-slate-300">{profileStore.active_profile_id}</span>
-          </div>
-        </div>
-      </aside>
-
-      <main className="flex-1 overflow-y-auto p-6">
-        {conflicts.length > 0 && (
-          <div className="mb-4 flex items-start gap-2.5 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-200">
-            <Warning size={16} className="mt-0.5 shrink-0" />
-            <div>
-              <strong>Competing tuner detected:</strong>{" "}
-              {conflicts.map((c) => c.tool_name).join(", ")}. {conflicts[0].advice}
+              <motion.button
+                type="button"
+                whileTap={{ scale: 0.92 }}
+                onClick={toggleTheme}
+                aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} mode`}
+                className="ed-btn-ghost !p-1.5"
+              >
+                {theme === "dark" ? <Sun size={15} /> : <Moon size={15} />}
+              </motion.button>
             </div>
           </div>
-        )}
+        </header>
 
-        {tab === "telemetry" && <TelemetryPage gpu={gpu} history={history} />}
-        {tab === "tuning" && (
-          <TuningPage gpu={gpu} safety={safety} onSafetyChange={setSafety} />
-        )}
-        {tab === "fans" && <FansPage gpu={gpu} />}
-        {tab === "sweep" && <SweepPage gpu={gpu} onProfilesUpdated={refreshProfiles} />}
-        {tab === "profiles" && (
-          <ProfilesPage gpu={gpu} store={profileStore} onStoreChange={setProfileStore} />
-        )}
-      </main>
-    </div>
+        {/* Main Editorial Canvas */}
+        <main className="mx-auto w-full max-w-[1120px] px-6 pb-16 pt-24">
+          {conflicts.length > 0 && (
+            <div
+              className="mb-8 flex items-start gap-2.5 border-b pb-4 text-xs"
+              style={{ borderColor: "var(--ed-grid)", color: "var(--ed-warn)" }}
+            >
+              <Warning size={15} className="mt-0.5 shrink-0" />
+              <span>
+                <strong className="font-semibold">Competing tuner detected:</strong>{" "}
+                {conflicts.map((c) => c.tool_name).join(", ")}. {conflicts[0].advice}
+              </span>
+            </div>
+          )}
+
+          <AnimatePresence mode="wait">
+            <motion.div
+              key={tab}
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -6 }}
+              transition={{ duration: 0.22, ease: EASE_EDITORIAL }}
+            >
+              {tab === "telemetry" && (
+                <TelemetryPage gpu={gpu} history={history} theme={theme} />
+              )}
+              {tab === "tuning" && (
+                <TuningPage gpu={gpu} safety={safety} onSafetyChange={setSafety} />
+              )}
+              {tab === "fans" && <FansPage gpu={gpu} theme={theme} />}
+              {tab === "sweep" && (
+                <SweepPage gpu={gpu} theme={theme} onProfilesUpdated={refreshProfiles} />
+              )}
+              {tab === "profiles" && (
+                <ProfilesPage gpu={gpu} store={profileStore} onStoreChange={setProfileStore} />
+              )}
+            </motion.div>
+          </AnimatePresence>
+
+          <footer
+            className="mt-14 flex flex-wrap items-center justify-between gap-2 border-t pt-5 text-[11px]"
+            style={{ borderColor: "var(--ed-grid)", color: "var(--ed-faint)" }}
+          >
+            <span>opentune v0.1.0 · public nvml only · zero kernel drivers</span>
+            <span className="font-mono-data">
+              active profile: {profileStore.active_profile_id}
+            </span>
+          </footer>
+        </main>
+      </div>
+    </MotionConfig>
   );
 }

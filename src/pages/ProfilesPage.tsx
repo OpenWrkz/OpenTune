@@ -1,4 +1,5 @@
-import { Trash } from "@phosphor-icons/react";
+import { CheckCircle, Trash } from "@phosphor-icons/react";
+import { motion } from "framer-motion";
 import { useState } from "react";
 import { applyProfile, deleteProfile, setAutoSwitch } from "../api";
 import type { GpuSnapshot, ProfileStore } from "../types";
@@ -46,80 +47,125 @@ export default function ProfilesPage({ gpu, store, onStoreChange }: Props) {
   };
 
   return (
-    <div className="space-y-5">
-      <div className="flex items-center justify-between">
+    <div className="space-y-8">
+      <div className="ed-section-header">
         <div>
-          <h2 className="text-lg font-semibold text-white">Workload Profiles</h2>
-          <p className="text-xs text-slate-400">
-            Switch profiles automatically based on running LLM or gaming processes.
+          <h1 className="font-display text-3xl font-bold lowercase sm:text-4xl">profiles</h1>
+          <p className="mt-1.5 text-xs" style={{ color: "var(--ed-sub)" }}>
+            Switch tuning profiles automatically when matching LLM or gaming processes run.
           </p>
         </div>
+
         <button
+          type="button"
+          role="switch"
+          aria-checked={store.auto_switch}
           onClick={handleToggleAuto}
-          className={`rounded-md border px-3 py-1.5 text-xs font-medium ${
-            store.auto_switch
-              ? "border-cyan-500/40 bg-cyan-500/10 text-cyan-200"
-              : "border-[#283041] bg-[#161A22] text-slate-300"
-          }`}
+          className="ed-btn-secondary gap-2.5"
         >
-          Auto-Switch: {store.auto_switch ? "On" : "Off"}
+          <span>Auto-switch</span>
+          <span
+            className="relative inline-flex h-4 w-7 items-center rounded-full transition-colors"
+            style={{
+              backgroundColor: store.auto_switch ? "var(--ed-accent)" : "var(--ed-surface-border)",
+            }}
+          >
+            <motion.span
+              layout
+              transition={{ type: "spring", stiffness: 500, damping: 34 }}
+              className="h-3 w-3 rounded-full"
+              style={{
+                backgroundColor: "var(--ed-bg)",
+                marginLeft: store.auto_switch ? "14px" : "2px",
+              }}
+            />
+          </span>
         </button>
       </div>
 
       {status && (
-        <div className="rounded-lg border border-[#283041] bg-[#12151B] p-3 text-xs text-slate-200">
+        <div className="text-xs" style={{ color: "var(--ed-sub)" }}>
           {status}
         </div>
       )}
 
-      <div className="grid gap-3 md:grid-cols-2">
-        {store.profiles.map((p) => {
+      {/* #experience-style horizontal profile rows */}
+      <div className="divide-y border-b" style={{ borderColor: "var(--ed-grid)" }}>
+        {store.profiles.map((p, idx) => {
           const active = p.id === store.active_profile_id;
           return (
-            <div
+            <motion.div
               key={p.id}
-              className={`rounded-lg border p-4 ${
-                active
-                  ? "border-cyan-500/50 bg-[#141A24]"
-                  : "border-[#1F2430] bg-[#12151B]"
-              }`}
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ delay: idx * 0.035, duration: 0.25, ease: [0.16, 1, 0.3, 1] }}
+              className="grid grid-cols-1 items-center gap-4 py-6 transition-colors hover:bg-[var(--ed-hover)] md:grid-cols-12 md:px-2"
+              style={{ borderColor: "var(--ed-grid)" }}
             >
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  <div className="text-sm font-semibold text-white">{p.name}</div>
-                  <div className="mt-0.5 text-xs text-slate-400">{p.description}</div>
+              <div className="md:col-span-5">
+                <div className="flex items-center gap-2">
+                  <span className="font-display text-base font-bold lowercase">{p.name}</span>
+                  {active && (
+                    <span
+                      className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium"
+                      style={{ backgroundColor: "var(--ed-ok-soft)", color: "var(--ed-ok)" }}
+                    >
+                      <CheckCircle size={12} weight="fill" />
+                      Active
+                    </span>
+                  )}
                 </div>
-                {!p.is_builtin && (
-                  <button
-                    onClick={() => handleDelete(p.id)}
-                    className="rounded p-1 text-slate-500 hover:bg-red-500/10 hover:text-red-300"
-                  >
-                    <Trash size={14} />
-                  </button>
-                )}
+                <p className="mt-1 text-xs leading-relaxed" style={{ color: "var(--ed-sub)" }}>
+                  {p.description}
+                </p>
               </div>
-              <div className="mt-3 flex flex-wrap gap-1.5 text-[11px] text-slate-400">
-                <span className="rounded bg-[#0B0D10] px-2 py-0.5 font-mono">
-                  {p.tuning.power_limit_w ? `${p.tuning.power_limit_w.toFixed(0)} W` : "Default W"}
+
+              <div className="flex flex-wrap gap-1.5 md:col-span-5">
+                <span
+                  className="font-mono-data rounded-full px-2.5 py-0.5 text-[11px]"
+                  style={{ backgroundColor: "var(--ed-chip)", color: "var(--ed-text)" }}
+                >
+                  {p.tuning.power_limit_w ? `${p.tuning.power_limit_w.toFixed(0)} W` : "default W"}
                 </span>
+                {p.tuning.max_gpu_clock_mhz && (
+                  <span
+                    className="font-mono-data rounded-full px-2.5 py-0.5 text-[11px]"
+                    style={{ backgroundColor: "var(--ed-chip)", color: "var(--ed-sub)" }}
+                  >
+                    ≤ {p.tuning.max_gpu_clock_mhz} MHz
+                  </span>
+                )}
                 {p.watch_processes.map((proc) => (
                   <span
                     key={proc}
-                    className="rounded border border-[#283041] bg-[#0B0D10] px-2 py-0.5 font-mono"
+                    className="font-mono-data rounded-full border px-2.5 py-0.5 text-[11px]"
+                    style={{ borderColor: "var(--ed-surface-border)", color: "var(--ed-sub)" }}
                   >
                     {proc}
                   </span>
                 ))}
               </div>
-              <div className="mt-4">
-                <button
+
+              <div className="flex items-center gap-2 md:col-span-2 md:justify-end">
+                {!p.is_builtin && (
+                  <button
+                    type="button"
+                    aria-label={`Delete ${p.name}`}
+                    onClick={() => handleDelete(p.id)}
+                    className="ed-btn-ghost !p-1.5"
+                  >
+                    <Trash size={14} />
+                  </button>
+                )}
+                <motion.button
+                  whileTap={{ scale: 0.96 }}
                   onClick={() => handleApply(p.id)}
-                  className="rounded-md border border-[#283041] bg-[#161A22] px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-cyan-500/50 hover:text-white"
+                  className={active ? "ed-btn-secondary" : "ed-btn-primary"}
                 >
-                  {active ? "Active" : "Apply"}
-                </button>
+                  {active ? "Reapply" : "Apply"}
+                </motion.button>
               </div>
-            </div>
+            </motion.div>
           );
         })}
       </div>
