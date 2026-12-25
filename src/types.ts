@@ -132,4 +132,9 @@ export interface SweepResult {
   points: SweepPoint[];
 }
 
+export interface SweepProgress {
+  points: SweepPoint[];
+  total: number;
+}
+
 export type TabId = "telemetry" | "tuning" | "fans" | "sweep" | "profiles";

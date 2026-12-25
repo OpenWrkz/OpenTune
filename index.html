@@ -3,23 +3,9 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>opentune</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&family=Space+Mono:wght@400;700&display=swap"
-      rel="stylesheet"
-    />
-    <script>
-      (function () {
-        try {
-          var q = new URLSearchParams(window.location.search).get("theme");
-          var stored = localStorage.getItem("opentune-theme");
-          var theme = q === "light" || q === "dark" ? q : (stored === "light" || stored === "dark" ? stored : "dark");
-          document.documentElement.setAttribute("data-theme", theme);
-        } catch (e) {}
-      })();
-    </script>
+    <link rel="icon" type="image/png" href="/opentune-logo.png" />
+    <title>OpenTune</title>
+    <script src="/theme.js"></script>
   </head>
   <body>
     <div id="root"></div>

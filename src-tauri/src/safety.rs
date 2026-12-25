@@ -129,7 +129,14 @@ pub struct SafetyState {
     pub unstable_history: Vec<UnstableRecord>,
 }
 
+/// Points the background service at the settings of the user who installed it.
+/// A Windows service runs as LocalSystem, whose own AppData folder is different.
+pub const DATA_DIR_ENV: &str = "OPENTUNE_DATA_DIR";
+
 pub fn app_data_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os(DATA_DIR_ENV).filter(|d| !d.is_empty()) {
+        return PathBuf::from(dir);
+    }
     let base = dirs_next::data_dir()
         .or_else(dirs_next::config_dir)
         .unwrap_or_else(|| PathBuf::from("."));

@@ -6,45 +6,40 @@ pub mod safety;
 pub mod sweep;
 
 use conflicts::{detect_conflicts, ConflictWarning};
-use ipc::{is_service_running, send_service_request, ServiceRequest, ServiceResponse};
-use nvml_backend::{
-    apply_tuning as nvml_apply_tuning, query_gpus, reset_gpu as nvml_reset_gpu, ApplyResult,
-    FanMode, GpuSnapshot, TuningRequest,
-};
+use ipc::{apply_tuning as do_apply, is_service_running, reset_gpu as do_reset};
+use nvml_backend::{query_gpus, ApplyResult, FanMode, GpuSnapshot, TuningRequest};
 use profiles::{load_profiles, save_profiles, Profile, ProfileStore};
 use safety::{CrashSentinel, FanCurve, SafetyState};
+use std::sync::atomic::{AtomicBool, Ordering};
 use sweep::{
-    list_models as sweep_list_models, run_efficiency_sweep as do_sweep, SweepEngine, SweepRequest,
-    SweepResult,
+    list_models as sweep_list_models, run_efficiency_sweep as do_sweep, SweepEngine, SweepPoint,
+    SweepRequest, SweepResult,
 };
+use tauri::{Emitter, State};
 
-fn apply_via_service_or_direct(req: &TuningRequest) -> Result<ApplyResult, String> {
-    if let Ok(ServiceResponse::Ok { result }) =
-        send_service_request(&ServiceRequest::ApplyTuning { req: req.clone() })
-    {
-        return Ok(result);
-    }
-    let sentinel = CrashSentinel::default_location();
-    let safety_cfg = sentinel.load_config();
-    sentinel.mark_pending(req.gpu_index, "manual")?;
-    let res = nvml_apply_tuning(req, &safety_cfg);
-    if res.is_ok() {
-        let _ = sentinel.confirm_stable();
-    }
-    res
+#[derive(Default)]
+struct SweepControl {
+    running: AtomicBool,
+    cancel: AtomicBool,
 }
 
-#[tauri::command]
+#[derive(Clone, serde::Serialize)]
+struct SweepProgress<'a> {
+    points: &'a [SweepPoint],
+    total: usize,
+}
+
+#[tauri::command(async)]
 fn get_gpu_snapshots() -> Result<Vec<GpuSnapshot>, String> {
     query_gpus()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_service_status() -> bool {
     is_service_running()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_conflicts() -> Vec<ConflictWarning> {
     detect_conflicts()
 }
@@ -68,23 +63,33 @@ fn save_profile(profile: Profile) -> Result<ProfileStore, String> {
 
 #[tauri::command]
 fn save_fan_curve(
+    profile_id: String,
     fan_curve: FanCurve,
     floor_pct: u32,
     thermal_override_c: u32,
 ) -> Result<ProfileStore, String> {
+    if fan_curve.points.is_empty() {
+        return Err("A fan curve needs at least one point.".to_string());
+    }
+    let mut store = load_profiles();
+    let profile = store
+        .profiles
+        .iter_mut()
+        .find(|p| p.id == profile_id)
+        .ok_or_else(|| format!("Profile '{profile_id}' not found."))?;
+    if profile.id == "default" {
+        // Auto-switch falls back to this one, so it has to stay stock.
+        return Err("Stock Default always uses the driver's own fan control. Pick another profile.".to_string());
+    }
+    profile.fan_curve = fan_curve;
+    profile.tuning.fan_mode = FanMode::Curve;
+    save_profiles(&store)?;
+
     let sentinel = CrashSentinel::default_location();
     let mut cfg = sentinel.load_config();
     cfg.fan_floor_pct = floor_pct.clamp(0, 60);
     cfg.thermal_override_c = thermal_override_c.clamp(70, 95);
     sentinel.save_config(&cfg)?;
-
-    let mut store = load_profiles();
-    let active_id = store.active_profile_id.clone();
-    if let Some(p) = store.profiles.iter_mut().find(|p| p.id == active_id) {
-        p.fan_curve = fan_curve;
-        p.tuning.fan_mode = FanMode::Curve;
-    }
-    save_profiles(&store)?;
     Ok(store)
 }
 
@@ -112,7 +117,7 @@ fn set_auto_switch(enabled: bool) -> Result<ProfileStore, String> {
     Ok(store)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn apply_profile(profile_id: String, gpu_index: u32) -> Result<ApplyResult, String> {
     let mut store = load_profiles();
     let profile = store
@@ -124,42 +129,35 @@ fn apply_profile(profile_id: String, gpu_index: u32) -> Result<ApplyResult, Stri
     let mut req = profile.tuning;
     req.gpu_index = gpu_index;
 
-    let res = apply_via_service_or_direct(&req);
-    if res.is_ok() {
+    let res = do_apply(&req, &profile.id)?;
+    // Without administrator rights nothing changed, so don't claim it is active.
+    if !res.elevation_required {
         store.active_profile_id = profile.id;
-        let _ = save_profiles(&store);
+        save_profiles(&store)?;
     }
-    res
+    Ok(res)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn apply_tuning(req: TuningRequest) -> Result<ApplyResult, String> {
-    apply_via_service_or_direct(&req)
+    do_apply(&req, "manual")
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn reset_gpu(gpu_index: u32) -> Result<ApplyResult, String> {
-    if let Ok(ServiceResponse::Ok { result }) =
-        send_service_request(&ServiceRequest::ResetGpu { gpu_index })
-    {
-        return Ok(result);
-    }
-    let sentinel = CrashSentinel::default_location();
-    let res = nvml_reset_gpu(gpu_index);
-    let _ = sentinel.confirm_stable();
-    res
+    do_reset(gpu_index)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_safety_state() -> SafetyState {
     let sentinel = CrashSentinel::default_location();
-    let recovered = sentinel.check_unclean_recovery().is_some();
-    if recovered {
-        let _ = nvml_reset_gpu(0);
+    let unclean = sentinel.check_unclean_recovery();
+    if let Some(record) = &unclean {
+        let _ = do_reset(record.gpu_index);
     }
     SafetyState {
         config: sentinel.load_config(),
-        recovered_from_crash: recovered,
+        recovered_from_crash: unclean.is_some(),
         unstable_history: sentinel.load_unstable_history(),
     }
 }
@@ -187,16 +185,37 @@ async fn list_ollama_models(
 }
 
 #[tauri::command]
-async fn run_efficiency_sweep(req: SweepRequest) -> Result<SweepResult, String> {
-    let sentinel = CrashSentinel::default_location();
-    let safety_cfg = sentinel.load_config();
-    do_sweep(req, &safety_cfg).await
+async fn run_efficiency_sweep(
+    req: SweepRequest,
+    app: tauri::AppHandle,
+    control: State<'_, SweepControl>,
+) -> Result<SweepResult, String> {
+    if control.running.swap(true, Ordering::SeqCst) {
+        return Err("A sweep is already running.".to_string());
+    }
+    control.cancel.store(false, Ordering::SeqCst);
+    let result = do_sweep(req, &control.cancel, |points, total| {
+        let _ = app.emit("sweep-progress", SweepProgress { points, total });
+    })
+    .await;
+    // A sweep always ends at driver defaults.
+    let mut store = load_profiles();
+    store.active_profile_id = "default".to_string();
+    let _ = save_profiles(&store);
+    control.running.store(false, Ordering::SeqCst);
+    result
+}
+
+#[tauri::command]
+fn cancel_sweep(control: State<'_, SweepControl>) {
+    control.cancel.store(true, Ordering::SeqCst);
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .manage(SweepControl::default())
         .invoke_handler(tauri::generate_handler![
             get_gpu_snapshots,
             get_service_status,
@@ -213,6 +232,7 @@ pub fn run() {
             set_reduce_only,
             list_ollama_models,
             run_efficiency_sweep,
+            cancel_sweep,
         ])
         .run(tauri::generate_context!())
         .expect("error while running OpenTune");

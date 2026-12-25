@@ -1,19 +1,20 @@
+#[cfg_attr(not(windows), allow(unused_imports))]
 use opentune_lib::ipc::{ServiceRequest, ServiceResponse, MAX_IPC_MESSAGE_BYTES, PIPE_NAME};
-use opentune_lib::nvml_backend::{apply_tuning, query_gpus, reset_gpu, set_fan_pct_or_auto, FanMode};
+use opentune_lib::ipc::apply_tuning_direct;
+use opentune_lib::nvml_backend::{query_gpus, reset_gpu, set_fan_pct_or_auto, FanMode};
 use opentune_lib::profiles::{load_profiles, match_active_process_profile, save_profiles};
 use opentune_lib::safety::{CrashSentinel, FanDecision};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+#[cfg_attr(not(windows), allow(dead_code))]
 fn handle_request(req: ServiceRequest) -> ServiceResponse {
-    let sentinel = CrashSentinel::default_location();
-    let safety = sentinel.load_config();
     match req {
         ServiceRequest::Ping => ServiceResponse::Pong {
             version: env!("CARGO_PKG_VERSION").to_string(),
         },
-        ServiceRequest::ApplyTuning { req } => match apply_tuning(&req, &safety) {
+        ServiceRequest::ApplyTuning { req } => match apply_tuning_direct(&req, "service") {
             Ok(result) => ServiceResponse::Ok { result },
             Err(message) => ServiceResponse::Error { message },
         },
@@ -25,10 +26,13 @@ fn handle_request(req: ServiceRequest) -> ServiceResponse {
 }
 
 /// Live fan-curve watchdog + process-aware profile auto-switch loop.
+#[cfg_attr(not(windows), allow(dead_code))]
 async fn run_watchdog_loop(shutdown: Arc<AtomicBool>) {
     let mut last_temp: Option<u32> = None;
     let mut last_pct: Option<u32> = None;
     let mut tick: u64 = 0;
+    // The GPU whose fans we are driving, so they can be handed back.
+    let mut driving: Option<(String, u32)> = None;
 
     while !shutdown.load(Ordering::Relaxed) {
         let mut store = load_profiles();
@@ -42,9 +46,7 @@ async fn run_watchdog_loop(shutdown: Arc<AtomicBool>) {
                 .unwrap_or_else(|| "default".to_string());
             if target != store.active_profile_id {
                 if let Some(profile) = store.profiles.iter().find(|p| p.id == target).cloned() {
-                    let _ = sentinel.mark_pending(profile.tuning.gpu_index, &profile.id);
-                    if apply_tuning(&profile.tuning, &safety).is_ok() {
-                        let _ = sentinel.confirm_stable();
+                    if apply_tuning_direct(&profile.tuning, &profile.id).is_ok() {
                         store.active_profile_id = profile.id;
                         let _ = save_profiles(&store);
                     }
@@ -53,6 +55,21 @@ async fn run_watchdog_loop(shutdown: Arc<AtomicBool>) {
         }
 
         // Evaluate active fan curve every 2s.
+        let wanted = store
+            .profiles
+            .iter()
+            .find(|p| p.id == store.active_profile_id && p.tuning.fan_mode == FanMode::Curve)
+            .map(|p| (p.id.clone(), p.tuning.gpu_index));
+        if wanted != driving {
+            // Forget the last speed, or the new curve could be skipped as unchanged.
+            last_temp = None;
+            last_pct = None;
+            if let Some((_, gpu)) = driving.take() {
+                let _ = set_fan_pct_or_auto(gpu, None);
+            }
+            driving = wanted;
+        }
+
         if let Some(active) = store
             .profiles
             .iter()
@@ -88,13 +105,87 @@ async fn run_watchdog_loop(shutdown: Arc<AtomicBool>) {
     }
 
     // Always hand fan control back to firmware auto on exit.
-    let _ = set_fan_pct_or_auto(0, None);
+    if let Some((_, gpu)) = driving {
+        let _ = set_fan_pct_or_auto(gpu, None);
+    }
+}
+
+/// Who may use the pipe. Windows' default lets only administrators write to it,
+/// which would lock out the desktop app this service exists to help. Requests
+/// are still clamped to the driver's limits and Reduce-Only mode.
+#[cfg(windows)]
+struct PipeSecurity {
+    descriptor: windows_sys::Win32::Security::PSECURITY_DESCRIPTOR,
+}
+
+#[cfg(windows)]
+unsafe impl Send for PipeSecurity {}
+#[cfg(windows)]
+unsafe impl Sync for PipeSecurity {}
+
+#[cfg(windows)]
+impl PipeSecurity {
+    fn new() -> Result<Self, String> {
+        use windows_sys::Win32::Security::Authorization::{
+            ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+        };
+        // SYSTEM and administrators: everything. Signed-in users: read and write.
+        let sddl: Vec<u16> = format!(
+            "D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x{:X};;;IU)",
+            opentune_lib::ipc::PIPE_CLIENT_ACCESS
+        )
+        .encode_utf16()
+        .chain(Some(0))
+        .collect();
+        let mut descriptor = std::ptr::null_mut();
+        let ok = unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl.as_ptr(),
+                SDDL_REVISION_1,
+                &mut descriptor,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            return Err(format!("failed to build pipe permissions: {}", std::io::Error::last_os_error()));
+        }
+        Ok(Self { descriptor })
+    }
+
+    fn create_pipe(
+        &self,
+        first: bool,
+    ) -> Result<tokio::net::windows::named_pipe::NamedPipeServer, String> {
+        let mut attributes = windows_sys::Win32::Security::SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<windows_sys::Win32::Security::SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: self.descriptor,
+            bInheritHandle: 0,
+        };
+        unsafe {
+            tokio::net::windows::named_pipe::ServerOptions::new()
+                .first_pipe_instance(first)
+                .reject_remote_clients(true)
+                .create_with_security_attributes_raw(
+                    PIPE_NAME,
+                    (&mut attributes as *mut windows_sys::Win32::Security::SECURITY_ATTRIBUTES).cast(),
+                )
+        }
+        .map_err(|e| format!("failed to create named pipe: {e}"))
+    }
+}
+
+#[cfg(windows)]
+impl Drop for PipeSecurity {
+    fn drop(&mut self) {
+        unsafe {
+            windows_sys::Win32::Foundation::LocalFree(self.descriptor);
+        }
+    }
 }
 
 #[cfg(windows)]
 async fn run_pipe_server(shutdown: Arc<AtomicBool>) -> Result<(), String> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::windows::named_pipe::ServerOptions;
 
     let sentinel = CrashSentinel::default_location();
     if let Some(rec) = sentinel.check_unclean_recovery() {
@@ -108,36 +199,38 @@ async fn run_pipe_server(shutdown: Arc<AtomicBool>) -> Result<(), String> {
     let watchdog_flag = shutdown.clone();
     let watchdog = tokio::spawn(run_watchdog_loop(watchdog_flag));
 
-    let mut first = true;
+    let security = PipeSecurity::new()?;
+    let mut server = security.create_pipe(true)?;
     while !shutdown.load(Ordering::Relaxed) {
-        let server = ServerOptions::new()
-            .first_pipe_instance(first)
-            .create(PIPE_NAME)
-            .map_err(|e| format!("failed to create named pipe: {e}"))?;
-        first = false;
-
         tokio::select! {
             connected = server.connect() => {
                 if let Err(e) = connected {
                     eprintln!("pipe accept error: {e}");
                     continue;
                 }
+                // Open the next instance first, so there is always one to connect to.
+                let next = security.create_pipe(false)?;
+                let mut client = std::mem::replace(&mut server, next);
                 tokio::spawn(async move {
-                    let mut s = server;
                     let mut buf = vec![0u8; MAX_IPC_MESSAGE_BYTES];
-                    match s.read(&mut buf).await {
-                        Ok(n) if n > 0 => {
-                            let resp = match serde_json::from_slice::<ServiceRequest>(&buf[..n]) {
-                                Ok(req) => handle_request(req),
-                                Err(e) => ServiceResponse::Error {
-                                    message: format!("invalid request: {e}"),
-                                },
-                            };
-                            if let Ok(bytes) = serde_json::to_vec(&resp) {
-                                let _ = s.write_all(&bytes).await;
-                            }
+                    let read = tokio::time::timeout(Duration::from_secs(5), client.read(&mut buf));
+                    if let Ok(Ok(n)) = read.await {
+                        if n == 0 {
+                            return;
                         }
-                        _ => {}
+                        let resp = match serde_json::from_slice::<ServiceRequest>(&buf[..n]) {
+                            Ok(req) => handle_request(req),
+                            Err(e) => ServiceResponse::Error {
+                                message: format!("invalid request: {e}"),
+                            },
+                        };
+                        if let Ok(bytes) = serde_json::to_vec(&resp) {
+                            let _ = client.write_all(&bytes).await;
+                            let _ = client.flush().await;
+                            // Closing now would discard the reply before it is read.
+                            let mut end = [0u8; 1];
+                            let _ = tokio::time::timeout(Duration::from_secs(2), client.read(&mut end)).await;
+                        }
                     }
                 });
             }
@@ -156,12 +249,18 @@ async fn run_pipe_server(shutdown: Arc<AtomicBool>) -> Result<(), String> {
 #[cfg(windows)]
 fn install_windows_service() -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| format!("current_exe failed: {e}"))?;
-    let bin_path = format!("\"{}\" --service", exe.display());
+    // The service runs as LocalSystem, so tell it whose settings to use.
+    let bin_path = format!(
+        "\"{}\" --service --data-dir \"{}\"",
+        exe.display(),
+        opentune_lib::safety::app_data_dir().display()
+    );
     let status = std::process::Command::new("sc.exe")
         .args([
             "create",
             "OpenTuneService",
-            &format!("binPath={bin_path}"),
+            "binPath=",
+            &bin_path,
             "start=",
             "auto",
             "DisplayName=",
@@ -269,6 +368,9 @@ async fn run_pipe_server(_shutdown: Arc<AtomicBool>) -> Result<(), String> {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if let Some(dir) = args.iter().position(|a| a == "--data-dir").and_then(|i| args.get(i + 1)) {
+        std::env::set_var(opentune_lib::safety::DATA_DIR_ENV, dir);
+    }
 
     #[cfg(windows)]
     if args.iter().any(|a| a == "--install") {

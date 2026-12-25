@@ -1,174 +1,143 @@
-import { CheckCircle, Trash } from "@phosphor-icons/react";
+import { Trash } from "@phosphor-icons/react";
 import { motion } from "framer-motion";
 import { useState } from "react";
-import { applyProfile, deleteProfile, setAutoSwitch } from "../api";
-import type { GpuSnapshot, ProfileStore } from "../types";
+import { ADMIN_NEEDED, applyProfile, deleteProfile, setAutoSwitch } from "../api";
+import { EASE, Notice, PageHeader, Switch, type NoticeKind } from "../components/ui";
+import type { GpuSnapshot, Profile, ProfileStore } from "../types";
 
 interface Props {
   gpu: GpuSnapshot | null;
   store: ProfileStore;
+  serviceConnected: boolean;
   onStoreChange: (store: ProfileStore) => void;
 }
 
-export default function ProfilesPage({ gpu, store, onStoreChange }: Props) {
-  const [status, setStatus] = useState<string | null>(null);
+const FAN = { auto: "Driver fans", curve: "Fan curve", manual_pct: "Fixed fans" };
 
-  const handleToggleAuto = async () => {
+function facts(p: Profile) {
+  const { tuning } = p;
+  return [
+    tuning.power_limit_w ? `${tuning.power_limit_w.toFixed(0)} W cap` : "Stock power",
+    tuning.max_gpu_clock_mhz ? `Up to ${tuning.max_gpu_clock_mhz} MHz` : null,
+    FAN[tuning.fan_mode.mode],
+  ].filter(Boolean);
+}
+
+export default function ProfilesPage({ gpu, store, serviceConnected, onStoreChange }: Props) {
+  const [notice, setNotice] = useState<{ kind: NoticeKind; text: string } | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+
+  const attempt = async (id: string, action: () => Promise<void>) => {
+    setBusy(id);
     try {
-      const next = await setAutoSwitch(!store.auto_switch);
-      onStoreChange(next);
+      await action();
     } catch (e) {
-      setStatus(String(e));
+      setNotice({ kind: "error", text: String(e) });
+    } finally {
+      setBusy(null);
     }
   };
 
-  const handleApply = async (id: string) => {
-    if (!gpu) return;
-    try {
-      const res = await applyProfile(id, gpu.index);
-      setStatus(
-        res.elevation_required
-          ? "Administrator privileges required to apply profile."
-          : `Applied profile '${id}'.`
+  const apply = (p: Profile) =>
+    attempt(p.id, async () => {
+      if (!gpu) return;
+      const res = await applyProfile(p.id, gpu.index);
+      if (res.elevation_required) {
+        setNotice({ kind: "warn", text: ADMIN_NEEDED });
+        return;
+      }
+      onStoreChange({ ...store, active_profile_id: p.id });
+      setNotice(
+        res.warnings.length
+          ? { kind: "warn", text: `Applied ${p.name}. ${res.warnings.join(" ")}` }
+          : { kind: "ok", text: `Applied ${p.name}.` }
       );
-      onStoreChange({ ...store, active_profile_id: id });
-    } catch (e) {
-      setStatus(String(e));
-    }
-  };
-
-  const handleDelete = async (id: string) => {
-    try {
-      const next = await deleteProfile(id);
-      onStoreChange(next);
-    } catch (e) {
-      setStatus(String(e));
-    }
-  };
+    });
 
   return (
-    <div className="space-y-8">
-      <div className="ed-section-header">
-        <div>
-          <h1 className="font-display text-3xl font-bold lowercase sm:text-4xl">profiles</h1>
-          <p className="mt-1.5 text-xs" style={{ color: "var(--ed-sub)" }}>
-            Switch tuning profiles automatically when matching LLM or gaming processes run.
-          </p>
-        </div>
-
-        <button
-          type="button"
-          role="switch"
-          aria-checked={store.auto_switch}
-          onClick={handleToggleAuto}
-          className="ed-btn-secondary gap-2.5"
-        >
-          <span>Auto-switch</span>
-          <span
-            className="relative inline-flex h-4 w-7 items-center rounded-full transition-colors"
-            style={{
-              backgroundColor: store.auto_switch ? "var(--ed-accent)" : "var(--ed-surface-border)",
-            }}
-          >
-            <motion.span
-              layout
-              transition={{ type: "spring", stiffness: 500, damping: 34 }}
-              className="h-3 w-3 rounded-full"
-              style={{
-                backgroundColor: "var(--ed-bg)",
-                marginLeft: store.auto_switch ? "14px" : "2px",
-              }}
+    <div className="space-y-6">
+      <PageHeader
+        title="profiles"
+        action={
+          <span className="flex items-center gap-3 text-sm font-medium">
+            Auto-switch
+            <Switch
+              label="Auto-switch"
+              on={store.auto_switch}
+              onChange={(on) => attempt("auto", async () => onStoreChange(await setAutoSwitch(on)))}
             />
           </span>
-        </button>
-      </div>
+        }
+      >
+        Auto-switch applies a profile when one of its apps is running, and Stock Default when none is.
+      </PageHeader>
 
-      {status && (
-        <div className="text-xs" style={{ color: "var(--ed-sub)" }}>
-          {status}
-        </div>
+      <Notice kind={notice?.kind ?? "ok"}>{notice?.text}</Notice>
+      {store.auto_switch && !serviceConnected && !notice && (
+        <Notice kind="warn">
+          Auto-switch runs in the background service, which isn't running. In a terminal opened as
+          administrator, run <span className="font-mono-data">opentune-service.exe --install</span>, then{" "}
+          <span className="font-mono-data">sc.exe start OpenTuneService</span>.
+        </Notice>
       )}
 
-      {/* #experience-style horizontal profile rows */}
-      <div className="divide-y border-b" style={{ borderColor: "var(--ed-grid)" }}>
-        {store.profiles.map((p, idx) => {
+      <ul>
+        {store.profiles.map((p, i) => {
           const active = p.id === store.active_profile_id;
           return (
-            <motion.div
+            <motion.li
               key={p.id}
-              initial={{ opacity: 0, y: 8 }}
+              initial={{ opacity: 0, y: 10 }}
               animate={{ opacity: 1, y: 0 }}
-              transition={{ delay: idx * 0.035, duration: 0.25, ease: [0.16, 1, 0.3, 1] }}
-              className="grid grid-cols-1 items-center gap-4 py-6 transition-colors hover:bg-[var(--ed-hover)] md:grid-cols-12 md:px-2"
+              transition={{ delay: i * 0.04, duration: 0.3, ease: EASE }}
+              className="relative grid items-center gap-x-8 gap-y-3 border-b py-6 pl-6 md:grid-cols-[1fr_auto]"
               style={{ borderColor: "var(--ed-grid)" }}
             >
-              <div className="md:col-span-5">
-                <div className="flex items-center gap-2">
-                  <span className="font-display text-base font-bold lowercase">{p.name}</span>
-                  {active && (
-                    <span
-                      className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium"
-                      style={{ backgroundColor: "var(--ed-ok-soft)", color: "var(--ed-ok)" }}
-                    >
-                      <CheckCircle size={12} weight="fill" />
-                      Active
-                    </span>
-                  )}
-                </div>
-                <p className="mt-1 text-xs leading-relaxed" style={{ color: "var(--ed-sub)" }}>
+              {active && (
+                <motion.span
+                  layoutId="active-profile"
+                  transition={{ duration: 0.36, ease: EASE }}
+                  className="absolute left-1 top-[31px] h-2 w-2 rounded-full"
+                  style={{ backgroundColor: "var(--ed-ok)" }}
+                />
+              )}
+              <div>
+                <h2 className="font-display text-lg font-bold">
+                  {p.name}
+                  {active && <span className="sr-only"> (active)</span>}
+                </h2>
+                <p className="mt-1 max-w-[64ch] text-sm leading-relaxed" style={{ color: "var(--ed-sub)" }}>
                   {p.description}
                 </p>
+                <p className="font-mono-data mt-2 text-xs" style={{ color: "var(--ed-faint)" }}>
+                  {facts(p).join("  /  ")}
+                  {p.watch_processes.length > 0 && `  /  with ${p.watch_processes.map((w) => w.replace(/\.exe$/i, "")).join(", ")}`}
+                </p>
               </div>
-
-              <div className="flex flex-wrap gap-1.5 md:col-span-5">
-                <span
-                  className="font-mono-data rounded-full px-2.5 py-0.5 text-[11px]"
-                  style={{ backgroundColor: "var(--ed-chip)", color: "var(--ed-text)" }}
-                >
-                  {p.tuning.power_limit_w ? `${p.tuning.power_limit_w.toFixed(0)} W` : "default W"}
-                </span>
-                {p.tuning.max_gpu_clock_mhz && (
-                  <span
-                    className="font-mono-data rounded-full px-2.5 py-0.5 text-[11px]"
-                    style={{ backgroundColor: "var(--ed-chip)", color: "var(--ed-sub)" }}
-                  >
-                    ≤ {p.tuning.max_gpu_clock_mhz} MHz
-                  </span>
-                )}
-                {p.watch_processes.map((proc) => (
-                  <span
-                    key={proc}
-                    className="font-mono-data rounded-full border px-2.5 py-0.5 text-[11px]"
-                    style={{ borderColor: "var(--ed-surface-border)", color: "var(--ed-sub)" }}
-                  >
-                    {proc}
-                  </span>
-                ))}
-              </div>
-
-              <div className="flex items-center gap-2 md:col-span-2 md:justify-end">
+              <div className="flex items-center gap-2">
                 {!p.is_builtin && (
                   <button
                     type="button"
                     aria-label={`Delete ${p.name}`}
-                    onClick={() => handleDelete(p.id)}
-                    className="ed-btn-ghost !p-1.5"
+                    onClick={() => attempt(p.id, async () => onStoreChange(await deleteProfile(p.id)))}
+                    className="ed-btn-ghost !p-2"
                   >
-                    <Trash size={14} />
+                    <Trash size={15} />
                   </button>
                 )}
                 <motion.button
                   whileTap={{ scale: 0.96 }}
-                  onClick={() => handleApply(p.id)}
+                  disabled={busy !== null || !gpu}
+                  onClick={() => apply(p)}
                   className={active ? "ed-btn-secondary" : "ed-btn-primary"}
                 >
-                  {active ? "Reapply" : "Apply"}
+                  {active ? "Apply again" : "Apply"}
                 </motion.button>
               </div>
-            </motion.div>
+            </motion.li>
           );
         })}
-      </div>
+      </ul>
     </div>
   );
 }

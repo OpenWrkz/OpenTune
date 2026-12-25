@@ -1,6 +1,7 @@
-use crate::nvml_backend::{apply_tuning, query_gpus, reset_gpu, FanMode, TuningRequest};
-use crate::safety::SafetyConfig;
+use crate::ipc::{apply_tuning, reset_gpu};
+use crate::nvml_backend::{query_gpus, FanMode, TuningRequest};
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -247,9 +248,24 @@ pub async fn list_ollama_models(endpoint: &str) -> Result<Vec<String>, String> {
 
 const SWEEP_PROMPT: &str = "Explain how memory bandwidth limits autoregressive LLM token generation compared to prompt prefill compute. Keep the explanation concise and technical.";
 
+/// Returns the GPU to driver defaults however the sweep ends, so an error or a
+/// cancel can never leave it stuck at a reduced power cap.
+struct ResetOnDrop(u32);
+
+impl Drop for ResetOnDrop {
+    fn drop(&mut self) {
+        let _ = reset_gpu(self.0);
+    }
+}
+
+pub const CANCELLED: &str = "Sweep cancelled. The GPU is back to its defaults.";
+
+/// Measures the model at each power cap. `on_step` receives every point as soon
+/// as it is measured, with how many there will be in total.
 pub async fn run_efficiency_sweep(
     req: SweepRequest,
-    safety: &SafetyConfig,
+    cancel: &AtomicBool,
+    mut on_step: impl FnMut(&[SweepPoint], usize),
 ) -> Result<SweepResult, String> {
     let gpus = query_gpus()?;
     let gpu = gpus
@@ -265,8 +281,13 @@ pub async fn run_efficiency_sweep(
         .map_err(|e| format!("http client error: {e}"))?;
     let base = req.ollama_endpoint.trim_end_matches('/');
 
-    let mut points = Vec::new();
+    let total = steps.len();
+    let mut points: Vec<SweepPoint> = Vec::new();
+    let reset_guard = ResetOnDrop(req.gpu_index);
     for pl in steps {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(CANCELLED.to_string());
+        }
         let apply = apply_tuning(
             &TuningRequest {
                 gpu_index: req.gpu_index,
@@ -276,8 +297,12 @@ pub async fn run_efficiency_sweep(
                 mem_offset_mhz: 0,
                 fan_mode: FanMode::Auto,
             },
-            safety,
+            "auto-efficiency sweep",
         )?;
+        if apply.elevation_required {
+            // Without this the caps are ignored and every point measures the same.
+            return Err("Changing the power limit needs administrator rights. Run OpenTune as administrator, or install the background service.".to_string());
+        }
         let warning = if apply.warnings.is_empty() {
             None
         } else {
@@ -302,7 +327,8 @@ pub async fn run_efficiency_sweep(
                     .json(&body)
                     .send()
                     .await
-                    .map_err(|e| format!("Ollama generate failed at {pl}W: {e}"))?;
+                    .and_then(|r| r.error_for_status())
+                    .map_err(|e| format!("Ollama failed at {pl} W: {e}"))?;
                 let data: OllamaGenerateResponse = resp
                     .json()
                     .await
@@ -333,7 +359,8 @@ pub async fn run_efficiency_sweep(
                     .json(&body)
                     .send()
                     .await
-                    .map_err(|e| format!("OpenAI chat completion failed at {pl}W: {e}"))?;
+                    .and_then(|r| r.error_for_status())
+                    .map_err(|e| format!("The model server failed at {pl} W: {e}"))?;
                 let data: OpenAiChatResponse = resp
                     .json()
                     .await
@@ -383,9 +410,12 @@ pub async fn run_efficiency_sweep(
             is_winner: false,
             applied_warning: warning,
         });
+        if decode_tps <= 0.0 {
+            return Err(format!("The model returned no tokens at {pl} W, so there is nothing to measure."));
+        }
+        on_step(&points, total);
     }
-
-    let _ = reset_gpu(req.gpu_index);
+    drop(reset_guard);
 
     let baseline_power = points.first().map(|p| p.avg_power_w).unwrap_or(0.0);
     let baseline_tps = points.iter().map(|p| p.decode_tps).fold(0.0_f64, f64::max);

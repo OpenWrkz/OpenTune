@@ -1,13 +1,8 @@
-import {
-  ArrowCounterClockwise,
-  CheckCircle,
-  Lightning,
-  ShieldCheck,
-  Warning,
-} from "@phosphor-icons/react";
+import { ArrowCounterClockwise, Lightning } from "@phosphor-icons/react";
 import { motion } from "framer-motion";
 import { useEffect, useState } from "react";
-import { applyTuning, resetGpu, setReduceOnly } from "../api";
+import { ADMIN_NEEDED, applyTuning, resetGpu, setReduceOnly } from "../api";
+import { EmptyState, Notice, PageHeader, Slider, Switch, type NoticeKind } from "../components/ui";
 import type { ApplyResult, GpuSnapshot, SafetyState } from "../types";
 
 interface Props {
@@ -16,301 +11,184 @@ interface Props {
   onSafetyChange: (next: SafetyState) => void;
 }
 
+const signed = (v: number) => `${v > 0 ? "+" : v < 0 ? "−" : ""}${Math.abs(v)} MHz`;
+const MIN_CLOCK = 300;
+const MAX_CLOCK = 3500;
+
 export default function TuningPage({ gpu, safety, onSafetyChange }: Props) {
-  const [powerW, setPowerW] = useState(115);
-  const [maxClock, setMaxClock] = useState<string>("");
+  const [powerW, setPowerW] = useState(0);
+  const [maxClock, setMaxClock] = useState("");
   const [coreOffset, setCoreOffset] = useState(0);
   const [memOffset, setMemOffset] = useState(0);
-  const [status, setStatus] = useState<ApplyResult | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ kind: NoticeKind; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    if (gpu) {
-      setPowerW(Math.round(gpu.power_limit_w));
-    }
+    if (gpu) setPowerW(Math.round(gpu.power_limit_w));
   }, [gpu?.index]);
 
   if (!gpu) {
-    return (
-      <div className="border-t py-16 text-sm" style={{ borderColor: "var(--ed-grid)", color: "var(--ed-sub)" }}>
-        No GPU detected via NVML.
-      </div>
-    );
+    return <EmptyState title="Nothing to tune yet">OpenTune hasn't found an NVIDIA GPU. The telemetry tab shows why.</EmptyState>;
   }
 
   const reduceOnly = safety?.config.reduce_only ?? true;
-  const maxAllowedPower = reduceOnly ? Math.min(gpu.power_default_w, gpu.power_max_w) : gpu.power_max_w;
+  const minPower = Math.ceil(gpu.power_min_w);
+  const maxPower = Math.floor(reduceOnly ? Math.min(gpu.power_default_w, gpu.power_max_w) : gpu.power_max_w);
+  const maxCore = reduceOnly ? 150 : 300;
+  const maxMem = reduceOnly ? 500 : 1500;
+  const canChangePower = maxPower > minPower;
 
-  const applyPresetUndervolt = () => {
-    setPowerW(Math.round(Math.max(gpu.power_min_w, gpu.power_default_w * 0.85)));
-    setCoreOffset(120);
-    setMaxClock("2400");
+  // Values set while unlocked must follow the tighter limits when they return.
+  const power = Math.min(maxPower, Math.max(minPower, powerW));
+  const core = Math.min(maxCore, coreOffset);
+  const mem = Math.min(maxMem, memOffset);
+  const clock = maxClock.trim() === "" ? null : Number(maxClock);
+  const clockError =
+    clock !== null && !(Number.isInteger(clock) && clock >= MIN_CLOCK && clock <= MAX_CLOCK)
+      ? `Enter a whole number from ${MIN_CLOCK} to ${MAX_CLOCK}, or leave it empty.`
+      : null;
+
+  const report = (res: ApplyResult, done: string) => {
+    if (res.elevation_required) setNotice({ kind: "warn", text: ADMIN_NEEDED });
+    else if (res.warnings.length) setNotice({ kind: "warn", text: `${done} ${res.warnings.join(" ")}` });
+    else setNotice({ kind: "ok", text: done });
   };
 
-  const handleApply = async () => {
+  const attempt = async (action: () => Promise<void>) => {
     setBusy(true);
-    setError(null);
     try {
-      const res = await applyTuning({
-        gpu_index: gpu.index,
-        power_limit_w: powerW,
-        max_gpu_clock_mhz: maxClock.trim() ? Number(maxClock) : null,
-        core_offset_mhz: coreOffset,
-        mem_offset_mhz: memOffset,
-        fan_mode: { mode: "auto" },
-      });
-      setStatus(res);
+      await action();
     } catch (e) {
-      setError(String(e));
+      setNotice({ kind: "error", text: String(e) });
     } finally {
       setBusy(false);
     }
   };
 
-  const handleReset = async () => {
-    setBusy(true);
-    setError(null);
-    try {
+  const apply = () =>
+    attempt(async () =>
+      report(
+        await applyTuning({
+          gpu_index: gpu.index,
+          power_limit_w: canChangePower ? power : null,
+          max_gpu_clock_mhz: clock,
+          core_offset_mhz: core,
+          mem_offset_mhz: mem,
+          fan_mode: { mode: "auto" },
+        }),
+        "Applied to your GPU."
+      )
+    );
+
+  const reset = () =>
+    attempt(async () => {
       const res = await resetGpu(gpu.index);
       setPowerW(Math.round(gpu.power_default_w));
       setMaxClock("");
       setCoreOffset(0);
       setMemOffset(0);
-      setStatus(res);
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setBusy(false);
-    }
-  };
+      report(res, "Back to your GPU's defaults.");
+    });
 
-  const toggleReduceOnly = async () => {
-    try {
-      const next = await setReduceOnly(!reduceOnly);
-      onSafetyChange(next);
-    } catch (e) {
-      setError(String(e));
-    }
+  const undervolt = () => {
+    setPowerW(Math.round(gpu.power_default_w * 0.85));
+    setCoreOffset(120);
+    setMaxClock("2400");
+    setNotice(null);
   };
 
   return (
     <div className="space-y-8">
-      <div className="ed-section-header">
-        <div>
-          <h1 className="font-display text-3xl font-bold lowercase sm:text-4xl">tuning</h1>
-          <p className="mt-1.5 text-xs" style={{ color: "var(--ed-sub)" }}>
-            Public NVML writes only. Values are clamped to hardware limits before apply.
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2.5">
-          <motion.button
-            whileTap={{ scale: 0.96 }}
-            onClick={applyPresetUndervolt}
-            className="ed-btn-secondary"
-          >
-            <Lightning size={14} />
-            Efficiency Undervolt
-          </motion.button>
-
-          <button
-            type="button"
-            role="switch"
-            aria-checked={reduceOnly}
-            onClick={toggleReduceOnly}
-            className="ed-btn-secondary gap-2.5"
-          >
-            <ShieldCheck
-              size={14}
-              style={{ color: reduceOnly ? "var(--ed-ok)" : "var(--ed-warn)" }}
+      <PageHeader
+        title="tuning"
+        action={
+          <span className="flex items-center gap-3 text-sm font-medium">
+            Reduce-only
+            <Switch
+              label="Reduce-only"
+              tone="var(--ed-ok)"
+              on={reduceOnly}
+              onChange={(on) => attempt(async () => onSafetyChange(await setReduceOnly(on)))}
             />
-            <span>{reduceOnly ? "Reduce-only" : "Unlocked"}</span>
-            <span
-              className="relative inline-flex h-4 w-7 items-center rounded-full transition-colors"
-              style={{
-                backgroundColor: reduceOnly ? "var(--ed-ok)" : "var(--ed-surface-border)",
-              }}
-            >
-              <motion.span
-                layout
-                transition={{ type: "spring", stiffness: 500, damping: 34 }}
-                className="h-3 w-3 rounded-full"
-                style={{
-                  backgroundColor: "var(--ed-bg)",
-                  marginLeft: reduceOnly ? "14px" : "2px",
-                }}
-              />
-            </span>
-          </button>
-        </div>
-      </div>
+          </span>
+        }
+      >
+        {reduceOnly
+          ? "Reduce-only is on: your GPU can use less power than stock, never more."
+          : "Reduce-only is off: higher power and clocks are allowed, up to the driver's own limits."}
+      </PageHeader>
 
       {safety?.recovered_from_crash && (
-        <div
-          className="flex items-start gap-2.5 border-b pb-4 text-xs"
-          style={{ borderColor: "var(--ed-grid)", color: "var(--ed-warn)" }}
-        >
-          <Warning size={15} className="mt-0.5 shrink-0" />
-          <span>
-            The crash sentinel detected an incomplete apply from the previous session and reset
-            GPU 0 to driver defaults.
-          </span>
-        </div>
+        <Notice kind="warn">
+          OpenTune didn't finish applying settings last time, so it put your GPU back to its defaults.
+        </Notice>
       )}
+      <Notice kind={notice?.kind ?? "ok"}>{notice?.text}</Notice>
 
-      {/* Editorial #experience-style horizontal tuning rows */}
-      <div className="divide-y border-b" style={{ borderColor: "var(--ed-grid)" }}>
-        <TuningRow
+      <div>
+        <Row
           title="Power limit"
-          description={`Min ${gpu.power_min_w.toFixed(0)} W · Default ${gpu.power_default_w.toFixed(0)} W · Allowed max ${maxAllowedPower.toFixed(0)} W`}
-          readout={`${powerW} W`}
+          text={
+            canChangePower
+              ? `${minPower} to ${maxPower} W. Stock is ${gpu.power_default_w.toFixed(0)} W.`
+              : "This card's power limit can't be changed."
+          }
+          value={`${power} W`}
+        >
+          <Slider label="Power limit" min={minPower} max={maxPower} value={power} onChange={setPowerW} disabled={!canChangePower} />
+        </Row>
+        <Row title="Core offset" text="More speed at the same voltage. Too much can crash the driver." value={signed(core)}>
+          <Slider label="Core offset" min={-300} max={maxCore} step={15} value={core} onChange={setCoreOffset} />
+        </Row>
+        <Row title="Memory offset" text="Can speed up local AI models, which wait on memory." value={signed(mem)}>
+          <Slider label="Memory offset" min={-500} max={maxMem} step={25} value={mem} onChange={setMemOffset} />
+        </Row>
+        <Row
+          title="Highest core clock"
+          text={clockError ?? "With a positive core offset, a cap here lowers voltage and heat."}
+          error={!!clockError}
+          value={clock === null ? "Auto" : clockError ? "—" : `${clock} MHz`}
         >
           <input
-            type="range"
-            aria-label="Power limit"
-            min={Math.floor(gpu.power_min_w)}
-            max={Math.ceil(maxAllowedPower)}
-            value={Math.min(powerW, Math.ceil(maxAllowedPower))}
-            onChange={(e) => setPowerW(Number(e.target.value))}
-            className="ed-slider"
-          />
-        </TuningRow>
-
-        <TuningRow
-          title="Max GPU clock cap"
-          description="Combine a positive core offset with a clock cap for a safe voltage reduction without private NVAPI."
-          readout={maxClock.trim() ? `${maxClock} MHz` : "auto"}
-        >
-          <input
-            type="number"
-            aria-label="Max GPU clock cap in MHz"
-            placeholder="Unset (driver boost)"
+            inputMode="numeric"
+            aria-label="Highest core clock in megahertz"
+            aria-invalid={!!clockError}
+            placeholder="No cap"
             value={maxClock}
             onChange={(e) => setMaxClock(e.target.value)}
             className="ed-input font-mono-data w-full"
           />
-        </TuningRow>
-
-        <TuningRow
-          title="Core clock offset"
-          description={`Shifts the boost curve up or down. Clamped to -300 to +${reduceOnly ? 150 : 300} MHz in current mode.`}
-          readout={`${coreOffset >= 0 ? "+" : ""}${coreOffset} MHz`}
-        >
-          <input
-            type="range"
-            aria-label="Core clock offset"
-            min={-300}
-            max={reduceOnly ? 150 : 300}
-            step={15}
-            value={coreOffset}
-            onChange={(e) => setCoreOffset(Number(e.target.value))}
-            className="ed-slider"
-          />
-        </TuningRow>
-
-        <TuningRow
-          title="Memory clock offset"
-          description="Raising memory bandwidth can increase local LLM decode tokens/sec at the same power cap."
-          readout={`${memOffset >= 0 ? "+" : ""}${memOffset} MHz`}
-        >
-          <input
-            type="range"
-            aria-label="Memory clock offset"
-            min={-500}
-            max={reduceOnly ? 500 : 1500}
-            step={25}
-            value={memOffset}
-            onChange={(e) => setMemOffset(Number(e.target.value))}
-            className="ed-slider"
-          />
-        </TuningRow>
+        </Row>
       </div>
 
       <div className="flex flex-wrap items-center gap-3">
-        <motion.button
-          whileTap={{ scale: 0.96 }}
-          disabled={busy}
-          onClick={handleApply}
-          className="ed-btn-primary"
-        >
-          {busy ? "Applying..." : "Apply to GPU"}
+        <motion.button whileTap={{ scale: 0.96 }} disabled={busy || !!clockError} onClick={apply} className="ed-btn-primary">
+          {busy ? "Applying" : "Apply to GPU"}
         </motion.button>
-        <motion.button
-          whileTap={{ scale: 0.96 }}
-          disabled={busy}
-          onClick={handleReset}
-          className="ed-btn-secondary"
-        >
+        <motion.button whileTap={{ scale: 0.96 }} disabled={busy} onClick={reset} className="ed-btn-secondary">
           <ArrowCounterClockwise size={14} />
-          Reset to Defaults
+          Back to defaults
         </motion.button>
+        <button type="button" onClick={undervolt} className="ed-btn-ghost">
+          <Lightning size={14} />
+          Fill in a mild undervolt
+        </button>
       </div>
-
-      {error && (
-        <div
-          className="flex items-start gap-2 border-t pt-4 text-xs"
-          style={{ borderColor: "var(--ed-grid)", color: "var(--ed-danger)" }}
-        >
-          <Warning size={14} className="mt-0.5 shrink-0" />
-          <span>{error}</span>
-        </div>
-      )}
-
-      {status && (
-        <div
-          className="space-y-1.5 border-t pt-4 text-xs"
-          style={{ borderColor: "var(--ed-grid)" }}
-        >
-          <div className="flex items-center gap-2 font-medium">
-            {status.elevation_required ? (
-              <Warning size={14} style={{ color: "var(--ed-warn)" }} />
-            ) : (
-              <CheckCircle size={14} style={{ color: "var(--ed-ok)" }} />
-            )}
-            <span>
-              {status.elevation_required
-                ? "Administrator rights are required to write NVML settings."
-                : "Applied to GPU."}
-            </span>
-          </div>
-          {status.warnings.map((w, i) => (
-            <div key={i} className="pl-5" style={{ color: "var(--ed-warn)" }}>
-              {w}
-            </div>
-          ))}
-        </div>
-      )}
     </div>
   );
 }
 
-function TuningRow({
-  title,
-  description,
-  readout,
-  children,
-}: {
-  title: string;
-  description: string;
-  readout: string;
-  children: React.ReactNode;
-}) {
+function Row({ title, text, value, error, children }: { title: string; text: string; value: string; error?: boolean; children: React.ReactNode }) {
   return (
-    <div
-      className="grid grid-cols-1 items-center gap-4 py-6 transition-colors hover:bg-[var(--ed-hover)] md:grid-cols-12 md:px-2"
-      style={{ borderColor: "var(--ed-grid)" }}
-    >
-      <div className="md:col-span-5">
-        <div className="text-sm font-semibold">{title}</div>
-        <div className="mt-1 text-xs leading-relaxed" style={{ color: "var(--ed-sub)" }}>
-          {description}
+    <div className="grid items-center gap-x-8 gap-y-3 border-b py-6 md:grid-cols-[5fr_5fr_2fr]" style={{ borderColor: "var(--ed-grid)" }}>
+      <div>
+        <div className="font-semibold">{title}</div>
+        <div className="mt-1 text-xs leading-relaxed" style={{ color: error ? "var(--ed-danger)" : "var(--ed-sub)" }}>
+          {text}
         </div>
       </div>
-      <div className="md:col-span-5">{children}</div>
-      <div className="font-mono-data text-sm font-semibold md:col-span-2 md:text-right">
-        {readout}
-      </div>
+      {children}
+      <div className="font-display text-2xl font-bold tabular-nums md:text-right">{value}</div>
     </div>
   );
 }

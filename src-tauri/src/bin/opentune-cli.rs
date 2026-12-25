@@ -1,9 +1,11 @@
 use clap::{Parser, Subcommand};
 use opentune_lib::conflicts::detect_conflicts;
-use opentune_lib::nvml_backend::{apply_tuning, query_gpus, reset_gpu};
+use opentune_lib::ipc::{apply_tuning, reset_gpu};
+use opentune_lib::nvml_backend::query_gpus;
 use opentune_lib::profiles::{load_profiles, save_profiles};
-use opentune_lib::safety::CrashSentinel;
-use opentune_lib::sweep::{run_efficiency_sweep, SweepEngine, SweepRequest};
+use opentune_lib::sweep::{run_efficiency_sweep, SweepEngine, SweepPoint, SweepRequest};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 #[derive(Parser)]
 #[command(name = "opentune-cli", about = "Headless CLI for OpenTune (NVML GPU efficiency tuning)")]
@@ -118,25 +120,22 @@ async fn main() {
                 eprintln!("error: profile '{profile}' not found");
                 std::process::exit(1);
             };
-            let sentinel = CrashSentinel::default_location();
-            let safety = sentinel.load_config();
             let mut req = p.tuning;
             req.gpu_index = gpu;
-            if let Err(e) = sentinel.mark_pending(gpu, &p.id) {
-                eprintln!("warning: could not write crash sentinel: {e}");
-            }
-            match apply_tuning(&req, &safety) {
+            match apply_tuning(&req, &p.id) {
                 Ok(res) => {
-                    let _ = sentinel.confirm_stable();
-                    store.active_profile_id = p.id.clone();
-                    let _ = save_profiles(&store);
-                    println!("Applied profile '{}' to GPU {}.", p.name, gpu);
-                    for w in res.warnings {
-                        println!("  [WARN] {w}");
+                    for w in &res.warnings {
+                        eprintln!("  [WARN] {w}");
                     }
                     if res.elevation_required {
+                        eprintln!("error: administrator rights are needed to apply '{}'", p.name);
                         std::process::exit(2);
                     }
+                    store.active_profile_id = p.id.clone();
+                    if let Err(e) = save_profiles(&store) {
+                        eprintln!("warning: could not save the active profile: {e}");
+                    }
+                    println!("Applied profile '{}' to GPU {}.", p.name, gpu);
                 }
                 Err(e) => {
                     eprintln!("error: {e}");
@@ -146,13 +145,14 @@ async fn main() {
         }
         Commands::Reset { gpu } => match reset_gpu(gpu) {
             Ok(res) => {
-                println!("Reset GPU {} to driver defaults.", gpu);
-                for w in res.warnings {
-                    println!("  [WARN] {w}");
+                for w in &res.warnings {
+                    eprintln!("  [WARN] {w}");
                 }
                 if res.elevation_required {
+                    eprintln!("error: administrator rights are needed to reset the GPU");
                     std::process::exit(2);
                 }
+                println!("Reset GPU {gpu} to driver defaults.");
             }
             Err(e) => {
                 eprintln!("error: {e}");
@@ -172,7 +172,6 @@ async fn main() {
             } else {
                 SweepEngine::Ollama
             };
-            let safety = CrashSentinel::default_location().load_config();
             let req = SweepRequest {
                 gpu_index: gpu,
                 engine: eng,
@@ -181,7 +180,21 @@ async fn main() {
                 steps,
                 min_retention_pct,
             };
-            match run_efficiency_sweep(req, &safety).await {
+            // Ctrl+C stops after the current step, so the GPU is always reset.
+            let cancel = Arc::new(AtomicBool::new(false));
+            let on_ctrl_c = cancel.clone();
+            tokio::spawn(async move {
+                if tokio::signal::ctrl_c().await.is_ok() {
+                    eprintln!("Stopping after this step...");
+                    on_ctrl_c.store(true, Ordering::Relaxed);
+                }
+            });
+            let progress = |points: &[SweepPoint], total: usize| {
+                if let Some(p) = points.last() {
+                    eprintln!("[{}/{total}] {:.0} W cap: {:.2} t/s", points.len(), p.power_limit_w, p.decode_tps);
+                }
+            };
+            match run_efficiency_sweep(req, &cancel, progress).await {
                 Ok(res) => {
                     println!("Sweep: {} on {}", res.model, res.gpu_name);
                     println!("Baseline: {:.2} t/s | Winner: {:?} W (saved {:.1}%)", res.baseline_tps, res.winner_power_w, res.power_saved_pct);

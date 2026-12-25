@@ -54,7 +54,7 @@ pub fn builtin_profiles() -> Vec<Profile> {
         Profile {
             id: "llm-efficiency".to_string(),
             name: "LLM Efficiency".to_string(),
-            description: "Lower power draw for memory-bandwidth-bound token decode with minimal t/s loss.".to_string(),
+            description: "For local AI models. Stock power until an Auto-Efficiency sweep finds a better cap for your card.".to_string(),
             tuning: TuningRequest {
                 gpu_index: 0,
                 power_limit_w: None,
@@ -75,7 +75,7 @@ pub fn builtin_profiles() -> Vec<Profile> {
         Profile {
             id: "gaming-balanced".to_string(),
             name: "Gaming Balanced".to_string(),
-            description: "Slight clock cap and responsive fan curve for steady frame times and lower heat.".to_string(),
+            description: "Stock power and clocks with a more responsive fan curve.".to_string(),
             tuning: TuningRequest {
                 gpu_index: 0,
                 power_limit_w: None,
@@ -91,7 +91,7 @@ pub fn builtin_profiles() -> Vec<Profile> {
         Profile {
             id: "quiet-idle".to_string(),
             name: "Quiet / Idle".to_string(),
-            description: "Conservative clock cap and low fan target for quiet background work.".to_string(),
+            description: "Caps the GPU at 1500 MHz so it stays cool and quiet in the background.".to_string(),
             tuning: TuningRequest {
                 gpu_index: 0,
                 power_limit_w: None,

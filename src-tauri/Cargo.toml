@@ -1,6 +1,6 @@
 [package]
 name = "opentune"
-version = "0.1.0"
+version = "0.3.0"
 description = "Open-source, local-first GPU efficiency tuner with NVML telemetry, safe fan curves, and LLM auto-efficiency sweeps."
 authors = ["OpenWrkz contributors"]
 license = "MIT"

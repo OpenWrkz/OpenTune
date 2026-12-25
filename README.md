@@ -12,9 +12,9 @@
 
 [Design](docs/DESIGN.md) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md) · [Good first issues](https://github.com/OpenWrkz/OpenTune/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)
 
-<img src="assets/demo.gif" alt="OpenTune workflow: starts under 115 W load, runs an Auto-Efficiency sweep plotting the Pareto curve, saves the 96 W winner as the LLM Efficiency profile, enables auto-switching, and returns to telemetry showing lower power and temperature." width="820" />
+<img src="assets/demo.gif" alt="OpenTune: an Auto-Efficiency sweep measures five power caps, finds that 96 W keeps 97.5% of the speed, saves it to a profile, and the GPU runs cooler with it applied." width="820" />
 
-<sub>Example workflow rendered with sample RTX 4060 data. Real NVML values and Ollama/OpenAI-compatible sweep measurements appear when running locally on Windows with an NVIDIA GPU.</sub>
+<sub>The real interface, recorded with sample RTX 4060 numbers. Yours come from your own GPU and model.</sub>
 
 </div>
 
@@ -48,11 +48,13 @@ cargo build --bins
 
 1. **Telemetry** — live power draw (shows `N/A` if the GPU/driver does not report it), temperature, clocks, fan speeds, VRAM, throttle reasons, and CSV export.
 2. **Tuning** — power limit slider clamped to NVML constraints, optional max GPU clock cap, core/memory offsets, a one-click Efficiency Undervolt preset (positive core offset + capped clock), and a Reduce-Only safe mode enabled by default.
-3. **Fan Curve** — curve editor with hysteresis, minimum fan floor, mandatory firmware auto override threshold, and persistent **Save Curve**.
-4. **Auto-Efficiency** — select **Ollama** or **OpenAI / LM Studio**, set a minimum tokens/sec retention target (default 97%), run the sweep, inspect the watts-vs-t/s Pareto chart, and save the winning power cap to the `LLM Efficiency` profile.
-5. **Profiles** — manage `Stock Default`, `LLM Efficiency`, `Gaming Balanced`, and `Quiet / Idle` profiles with automatic process switching.
+3. **Fan Curve** — drag the points to shape the curve, then set the minimum speed, the hysteresis and the temperature where the driver takes over. Curves are saved per profile and need the background service (below) to move your fans.
+4. **Auto-Efficiency** — choose Ollama or LM Studio, set how much speed to keep (97% by default), and run the sweep. Each power cap appears on the chart as it is measured, and you can cancel at any time. Save the winner to the `LLM Efficiency` profile. The GPU always returns to its defaults when a sweep ends, fails or is cancelled.
+5. **Profiles** — manage `Stock Default`, `LLM Efficiency`, `Gaming Balanced`, and `Quiet / Idle` profiles. Automatic switching needs the background service.
 
 ### Background service (`opentune-service`)
+
+The fan curve and auto-switch run here, so install it if you want them. It also lets the desktop app change settings without running as administrator.
 
 The service listens on `\\.\pipe\OpenTuneService` (used automatically by the desktop app when running), runs the live 2-second fan-curve watchdog and 4-second process auto-switch loop, and restores firmware auto fans on shutdown.
 
@@ -81,10 +83,13 @@ opentune-cli sweep --gpu 0 --engine openai --endpoint http://127.0.0.1:1234 --mo
 
 Write commands (`apply`, `reset`, `sweep`) require Administrator privileges unless executed via the installed `opentune-service`.
 
+The service uses the settings of the account that installs it. If you installed it with version 0.2.0 or earlier, uninstall it and install it again, because older versions read a different folder.
+
 ## Safety
 
 - **No custom kernel driver:** OpenTune only calls public NVML APIs shipped with the NVIDIA driver. It never installs WinRing0 or `RTCore64.sys`.
 - **Reduce-Only default:** By default, OpenTune clamps power limits to the card's default TDP or lower and limits clock offsets to conservative bounds.
+- **Who can use the service:** Anyone signed in to the PC can send it tuning requests, which are held to the limits above. Remote connections are refused.
 - **Crash sentinel:** Before applying settings, OpenTune writes `pending_apply.json` atomically. If a run exits uncleanly before confirming stability, the next launch logs the event and resets GPU defaults.
 - **Fan safety override:** The curve evaluator enforces a minimum floor and hands control back to firmware auto at or above the thermal override threshold (default 85 °C).
 - **Conflict detection:** Warns if MSI Afterburner, RTSS, FanControl, Armoury Crate, GPU Tweak III, iCUE, or Aorus Engine are running.

@@ -1,23 +1,18 @@
 import { FloppyDisk } from "@phosphor-icons/react";
 import { motion } from "framer-motion";
-import { useState } from "react";
-import {
-  CartesianGrid,
-  Line,
-  LineChart,
-  ReferenceLine,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from "recharts";
+import { useEffect, useState } from "react";
 import { saveFanCurve } from "../api";
-import type { FanCurvePoint, GpuSnapshot } from "../types";
+import FanChart from "../components/FanChart";
+import { Notice, PageHeader, Slider, type NoticeKind } from "../components/ui";
+import type { FanCurvePoint, GpuSnapshot, ProfileStore, SafetyState } from "../types";
 
 interface Props {
   gpu: GpuSnapshot | null;
-  theme: "dark" | "light";
-  onSaved: () => void;
+  store: ProfileStore;
+  safety: SafetyState | null;
+  serviceConnected: boolean;
+  onStoreChange: (store: ProfileStore) => void;
+  onSafetyChange: (safety: SafetyState) => void;
 }
 
 const DEFAULT_POINTS: FanCurvePoint[] = [
@@ -28,210 +23,144 @@ const DEFAULT_POINTS: FanCurvePoint[] = [
   { temp_c: 85, fan_pct: 100 },
 ];
 
-export default function FansPage({ gpu, theme, onSaved }: Props) {
-  const [points, setPoints] = useState<FanCurvePoint[]>(DEFAULT_POINTS);
+export default function FansPage({ gpu, store, safety, serviceConnected, onStoreChange, onSafetyChange }: Props) {
+  // Stock Default always leaves the fans to the driver.
+  const editable = store.profiles.filter((p) => p.id !== "default");
+  const [profileId, setProfileId] = useState("");
+  const profile =
+    editable.find((p) => p.id === profileId) ??
+    editable.find((p) => p.id === store.active_profile_id) ??
+    editable[0];
+
+  const [points, setPoints] = useState(DEFAULT_POINTS);
   const [hysteresis, setHysteresis] = useState(3);
   const [floorPct, setFloorPct] = useState(30);
   const [overrideC, setOverrideC] = useState(85);
-  const [status, setStatus] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ kind: NoticeKind; text: string } | null>(null);
+  const [busy, setBusy] = useState(false);
 
-  const handleSaveCurve = async () => {
+  // Start from what is saved, so saving never overwrites it with defaults.
+  const savedCurve = JSON.stringify(profile?.fan_curve);
+  useEffect(() => {
+    if (!profile) return;
+    const saved = [...profile.fan_curve.points].sort((a, b) => a.temp_c - b.temp_c);
+    setPoints(saved.length > 1 ? saved : DEFAULT_POINTS);
+    setHysteresis(profile.fan_curve.hysteresis_c);
+  }, [profile?.id, savedCurve]);
+
+  useEffect(() => {
+    if (!safety) return;
+    setFloorPct(safety.config.fan_floor_pct);
+    setOverrideC(safety.config.thermal_override_c);
+  }, [safety?.config.fan_floor_pct, safety?.config.thermal_override_c]);
+
+  const save = async () => {
+    if (!profile) return;
+    setBusy(true);
     try {
-      await saveFanCurve(
-        { points: [...points].sort((a, b) => a.temp_c - b.temp_c), hysteresis_c: hysteresis },
-        floorPct,
-        overrideC
+      onStoreChange(
+        await saveFanCurve(profile.id, { points, hysteresis_c: hysteresis }, floorPct, overrideC)
       );
-      onSaved();
-      setStatus("Fan curve saved to active profile.");
+      if (safety) {
+        onSafetyChange({
+          ...safety,
+          config: { ...safety.config, fan_floor_pct: floorPct, thermal_override_c: overrideC },
+        });
+      }
+      setNotice({
+        kind: "ok",
+        text:
+          profile.id === store.active_profile_id
+            ? `Saved to ${profile.name}.`
+            : `Saved to ${profile.name}. Apply that profile to start using it.`,
+      });
     } catch (e) {
-      setStatus(String(e));
+      setNotice({ kind: "error", text: String(e) });
+    } finally {
+      setBusy(false);
     }
   };
 
-  const updatePoint = (idx: number, field: "temp_c" | "fan_pct", value: number) => {
-    setPoints((prev) =>
-      prev.map((p, i) => (i === idx ? { ...p, [field]: value } : p))
-    );
-  };
-
-  const sorted = [...points].sort((a, b) => a.temp_c - b.temp_c);
-  const accent = theme === "dark" ? "#7aa2ff" : "#2a6df4";
-  const warn = theme === "dark" ? "#fbbf24" : "#b45309";
-  const muted = theme === "dark" ? "#84858a" : "#6e7074";
-  const grid = theme === "dark" ? "#232427" : "#e3e3e6";
-
   return (
     <div className="space-y-8">
-      <div className="ed-section-header">
-        <div>
-          <h1 className="font-display text-3xl font-bold lowercase sm:text-4xl">fan curve</h1>
-          <p className="mt-1.5 text-xs" style={{ color: "var(--ed-sub)" }}>
-            Software curve with hysteresis, minimum floor, and firmware auto override at{" "}
-            {overrideC} °C. Restores default fan policy on exit or crash.
-          </p>
-        </div>
-        <motion.button whileTap={{ scale: 0.96 }} onClick={handleSaveCurve} className="ed-btn-primary">
-          <FloppyDisk size={14} />
-          Save Curve
-        </motion.button>
-      </div>
-      {status && (
-        <div className="text-xs" style={{ color: "var(--ed-ok)" }}>
-          {status}
-        </div>
+      <PageHeader
+        title="fan curve"
+        action={
+          <div className="flex items-center gap-2.5">
+            <select
+              aria-label="Profile to edit"
+              value={profile?.id ?? ""}
+              onChange={(e) => {
+                setProfileId(e.target.value);
+                setNotice(null);
+              }}
+              className="ed-input cursor-pointer !rounded-full"
+            >
+              {editable.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+            <motion.button whileTap={{ scale: 0.96 }} onClick={save} disabled={busy || !profile} className="ed-btn-primary">
+              <FloppyDisk size={14} />
+              Save curve
+            </motion.button>
+          </div>
+        }
+      >
+        Drag the points. At {overrideC} °C and above, the driver takes the fans back.
+      </PageHeader>
+
+      <Notice kind={notice?.kind ?? "ok"}>{notice?.text}</Notice>
+      {!serviceConnected && !notice && (
+        <Notice kind="warn">
+          The background service isn't running, so saved curves won't move your fans yet. In a terminal
+          opened as administrator, run <span className="font-mono-data">opentune-service.exe --install</span>,
+          then <span className="font-mono-data">sc.exe start OpenTuneService</span>.
+        </Notice>
       )}
 
       <div className="grid gap-10 lg:grid-cols-12">
         <div className="lg:col-span-8">
-          <div className="h-80 w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <LineChart data={sorted} margin={{ top: 12, right: 16, left: -12, bottom: 4 }}>
-                <CartesianGrid stroke={grid} strokeDasharray="3 3" vertical={false} />
-                <XAxis
-                  dataKey="temp_c"
-                  unit="°C"
-                  stroke={muted}
-                  tick={{ fontSize: 11, fontFamily: "Space Mono, monospace" }}
-                  type="number"
-                  domain={[20, 95]}
-                  axisLine={{ stroke: grid }}
-                  tickLine={false}
-                />
-                <YAxis
-                  unit="%"
-                  stroke={muted}
-                  tick={{ fontSize: 11, fontFamily: "Space Mono, monospace" }}
-                  domain={[0, 100]}
-                  axisLine={false}
-                  tickLine={false}
-                />
-                <Tooltip
-                  contentStyle={{
-                    backgroundColor: theme === "dark" ? "#17181b" : "#ffffff",
-                    border: `1px solid ${grid}`,
-                    borderRadius: "8px",
-                    fontSize: "12px",
-                    fontFamily: "Space Mono, monospace",
-                  }}
-                />
-                {gpu && (
-                  <ReferenceLine
-                    x={gpu.temp_c}
-                    stroke={accent}
-                    strokeDasharray="4 4"
-                    label={{
-                      value: `${gpu.temp_c}°C`,
-                      fill: accent,
-                      fontSize: 11,
-                      position: "insideTopLeft",
-                    }}
-                  />
-                )}
-                <ReferenceLine
-                  x={overrideC}
-                  stroke={warn}
-                  label={{
-                    value: "auto override",
-                    fill: warn,
-                    fontSize: 10,
-                    position: "insideTopRight",
-                  }}
-                />
-                <Line
-                  type="linear"
-                  dataKey="fan_pct"
-                  name="Fan %"
-                  stroke={accent}
-                  strokeWidth={2}
-                  dot={{ r: 4, fill: accent, strokeWidth: 0 }}
-                  isAnimationActive={false}
-                />
-              </LineChart>
-            </ResponsiveContainer>
-          </div>
+          <FanChart
+            points={points}
+            floorPct={floorPct}
+            overrideC={overrideC}
+            tempC={gpu?.temp_c ?? null}
+            onChange={setPoints}
+          />
         </div>
-
         <div
-          className="space-y-6 border-t pt-6 lg:col-span-4 lg:border-l lg:border-t-0 lg:pl-8 lg:pt-0"
+          className="space-y-7 border-t pt-6 lg:col-span-4 lg:border-l lg:border-t-0 lg:pl-8 lg:pt-2"
           style={{ borderColor: "var(--ed-grid)" }}
         >
-          <div className="space-y-2">
-            <div className="flex justify-between text-xs">
-              <span style={{ color: "var(--ed-sub)" }}>Hysteresis</span>
-              <span className="font-mono-data font-semibold">{hysteresis} °C</span>
-            </div>
-            <input
-              type="range"
-              aria-label="Hysteresis"
-              min={0}
-              max={10}
-              value={hysteresis}
-              onChange={(e) => setHysteresis(Number(e.target.value))}
-              className="ed-slider"
-            />
-          </div>
-
-          <div className="space-y-2">
-            <div className="flex justify-between text-xs">
-              <span style={{ color: "var(--ed-sub)" }}>Minimum floor</span>
-              <span className="font-mono-data font-semibold">{floorPct}%</span>
-            </div>
-            <input
-              type="range"
-              aria-label="Minimum fan floor"
-              min={0}
-              max={60}
-              value={floorPct}
-              onChange={(e) => setFloorPct(Number(e.target.value))}
-              className="ed-slider"
-            />
-          </div>
-
-          <div className="space-y-2">
-            <div className="flex justify-between text-xs">
-              <span style={{ color: "var(--ed-sub)" }}>Thermal auto override</span>
-              <span className="font-mono-data font-semibold" style={{ color: "var(--ed-warn)" }}>
-                {overrideC} °C
-              </span>
-            </div>
-            <input
-              type="range"
-              aria-label="Thermal auto override"
-              min={70}
-              max={92}
-              value={overrideC}
-              onChange={(e) => setOverrideC(Number(e.target.value))}
-              className="ed-slider"
-            />
-          </div>
-
-          <div className="space-y-2 border-t pt-5" style={{ borderColor: "var(--ed-grid)" }}>
-            <div className="grid grid-cols-2 gap-2 text-[11px]" style={{ color: "var(--ed-faint)" }}>
-              <span>Temp (°C)</span>
-              <span>Fan (%)</span>
-            </div>
-            {points.map((pt, idx) => (
-              <div key={idx} className="grid grid-cols-2 gap-2">
-                <input
-                  type="number"
-                  aria-label={`Point ${idx + 1} temperature`}
-                  value={pt.temp_c}
-                  onChange={(e) => updatePoint(idx, "temp_c", Number(e.target.value))}
-                  className="ed-input font-mono-data !py-1"
-                />
-                <input
-                  type="number"
-                  aria-label={`Point ${idx + 1} fan percent`}
-                  value={pt.fan_pct}
-                  onChange={(e) => updatePoint(idx, "fan_pct", Number(e.target.value))}
-                  className="ed-input font-mono-data !py-1"
-                />
-              </div>
-            ))}
-          </div>
+          <Setting label="Minimum speed" value={`${floorPct}%`} hint="The fans never run slower than this.">
+            <Slider label="Minimum fan speed" min={0} max={60} value={floorPct} onChange={setFloorPct} />
+          </Setting>
+          <Setting label="Driver takeover" value={`${overrideC} °C`} hint="A safety limit. The driver cools the card from here up.">
+            <Slider label="Driver takeover temperature" min={70} max={92} value={overrideC} onChange={setOverrideC} />
+          </Setting>
+          <Setting label="Hysteresis" value={`${hysteresis} °C`} hint="How far it must cool before the fans slow down.">
+            <Slider label="Hysteresis" min={0} max={10} value={hysteresis} onChange={setHysteresis} />
+          </Setting>
         </div>
       </div>
+    </div>
+  );
+}
+
+function Setting({ label, value, hint, children }: { label: string; value: string; hint: string; children: React.ReactNode }) {
+  return (
+    <div>
+      <div className="flex justify-between text-sm font-medium">
+        <span>{label}</span>
+        <span className="font-mono-data">{value}</span>
+      </div>
+      {children}
+      <p className="mt-0.5 text-xs" style={{ color: "var(--ed-faint)" }}>
+        {hint}
+      </p>
     </div>
   );
 }
